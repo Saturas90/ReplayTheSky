@@ -2,7 +2,7 @@
 
 ## Anchors and norms
 
-- `PROJECT_PLAN.md:56`: ISSUE-0001 is READY and has no prerequisites. `PROJECT_PLAN.md:56`–`58` and `PROJECT_PLAN.md:84`: the offline query precedes timed delivery and attachment. `PROJECT_PLAN.md:80`: status transitions.
+- `PROJECT_PLAN.md:56`: ISSUE-0001 has no prerequisites. The register owns its current status. `PROJECT_PLAN.md:56`–`58` and `PROJECT_PLAN.md:84`: the offline query precedes timed delivery and attachment. `PROJECT_PLAN.md:80`: status transitions.
 - `docs/architecture.md:19`: use strict TypeScript ESM and locked npm tools. `docs/architecture.md:25`: the core excludes I/O and provider syntax.
 - `docs/acceptance.md:5`: clean setup and probe, test and check commands. `docs/acceptance.md:31`: A1 normalized input. `docs/acceptance.md:51`: A1 search outcome.
 - `docs/event-correlation.md:33`: stationary J2000 circles with `0 < r <= 20″` generate work. Unsupported cases have reasons. `docs/event-correlation.md:36`: vector separation, coordinate validation and inclusive full-precision comparison.
@@ -17,7 +17,7 @@
 
 The existing geometry suite passed in isolation. During the architecture check, the demo accepted the original fixture and rejected the same 44075 position with `frame` set to `"unknown"`. The A, B3 and C05 separations met the tolerance. The same north pole at RA 0° and 135° gave a residual of about 2.33 × 10⁻¹¹ arcsec. See `architecture-probe-r1.log` in the issue gate logs. These observations cover the existing demo and geometry only.
 
-Run the four commands listed in the issue. Check A at 2.6824″, B3 and C05 against independent expectations. Exercise invalid values, deferrals, radius boundaries and generated geometry. Existing `package.json` and `src/core/angles.ts` are unaccepted setup. The scripts in `package.json:9`–`16` lack `probe`. The current `check` uses `prettier --check` and covers only `fixtures/ui` among fixtures, leaving the planned `fixtures/a/position.json` outside its scope. See `docs/acceptance.md:9`–`11` for the expected commands.
+Run the four commands listed in the issue. Check A at 2.6824″, B3 and C05 against independent expectations. Exercise invalid values, deferrals, radius boundaries and generated geometry. Existing `package.json` and `src/core/angles.ts` are unaccepted setup. At baseline, `package.json:9`–`16` lacked `probe`. The original `check` used `prettier --check` and covered only `fixtures/ui` among fixtures, leaving the planned `fixtures/a/position.json` outside its scope. See `docs/acceptance.md:9`–`11` for the expected commands.
 
 ## Deliberately irrelevant
 
@@ -35,5 +35,8 @@ The [ISSUE-0001 architecture](architecture.md) was approved at Git blob `55d55a0
 
 ISSUE-0001 [implementation plan](implementation-plan.md), round 2. Independent review closed with P1–P4 resolved and no critical or high findings. P5 was applied. No findings remain open. See `plan-r2/`, `plan-findings-r2.md` and `plan-corrections-r2.md` in the issue gate logs.
 
-The implementation plan was approved at Git blob `8b06385be93718237bf34ef77f52501b6f536d55`. The prerequisite baseline captures the existing TypeScript application, its toolchain and tests, image-free demo fixtures and project specifications before any unit changes. The existing ignore rules exclude local worktrees. Separate Rust work, other issue notes, raw evidence and media stay outside this change. The register lists READY pending unit 1.
+The implementation plan was approved at Git blob `8b06385be93718237bf34ef77f52501b6f536d55`. The prerequisite baseline captures the existing TypeScript application, its toolchain and tests, image-free demo fixtures and project specifications before any unit changes. The existing ignore rules exclude local worktrees. Separate Rust work, other issue notes, raw evidence and media stay outside this change.
 
+## Implementation status
+
+Unit 1 complete. Round 1 closed with no findings, snapshot `u1-r1/`. `npm run check` passed 13 tests. Next is unit 2, shared lossless decoding. The register is IN_PROGRESS.

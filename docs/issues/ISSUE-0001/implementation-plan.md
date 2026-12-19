@@ -91,3 +91,11 @@ Replace the placeholder with explicit paths from the unit. ESLint and TypeScript
 ## Acceptance and handoff
 
 After the units are complete, run and record `npm ci`, `npm run probe -- fixtures/a/position.json`, `npm test -- tests/core` and `npm run check` on the final relevant state. Record command results, relevant counts, revision or diff, failures and skipped checks in this plan. Verify the controls and offline CLI evidence rather than relying on an author's assertion. Obtain required human acceptance. At implementation start mark ISSUE-0001 IN_PROGRESS in `PROJECT_PLAN.md`. After checks and recorded evidence mark it REVIEW. Only after human acceptance mark it DONE, record results and limits there, update affected contracts where needed and name the next action. Follow the documentation commit gate rules. Do not open or implement a follow-up issue as part of this plan.
+
+## Implementation record
+
+The following entries describe the tested changes on top of each named revision. All commands used the locked Node project. The project gate ran in an isolated worktree. The initial `npm ci` installed 141 packages and warned about the esbuild postinstall approval setting. No approval settings were changed.
+
+### [x] 1. Toolchain and command contract
+
+Base `384579f`. A misformatted A1 file in an isolated copy escaped the old path list and failed `prettier --check .`. Correcting it cleared the check. The first log omitted output and the repeat captured it. `npm test -- tests/core` passed 13 tests. `npx prettier --write package.json`, `npx eslint . --max-warnings 0` and `npx tsc --noEmit` passed. Independent review found no issues. `npm run check` passed with 13 tests. The probe is due in unit 5.

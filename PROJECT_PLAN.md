@@ -53,7 +53,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 
 | ID | Outcome and specification | Status | Priority | Size | Needs | Stage |
 | --- | --- | --- | --- | --- | --- | --- |
-| [ISSUE-0001](docs/issues/ISSUE-0001.md) | Offline FXT query, units and spherical controls | READY | P0 | M | — | A |
+| [ISSUE-0001](docs/issues/ISSUE-0001.md) | Offline FXT query, units and spherical controls | IN_PROGRESS | P0 | M | — | A |
 | [ISSUE-0002](docs/issues/ISSUE-0002.md) | Decode frozen reports and raw IDs into timed evidence | BACKLOG | P0 | M | 0001 | A |
 | [ISSUE-0003](docs/issues/ISSUE-0003.md) | Evaluate cone and mention paths with reasons | BACKLOG | P0 | M | 0002 | A |
 | [ISSUE-0004](docs/issues/ISSUE-0004.md) | Open and step through the source-backed browser case | BACKLOG | P0 | M | 0003 | A |
@@ -97,7 +97,9 @@ With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) coul
 
 ## Progress and next session
 
-On 2026-12-18 a cross-issue local UI prototype passed `npm run verify` and the image-free browser checks, with one intentional image-dependent skip. See [UI demo](docs/ui-demo.md) for setup, evidence and limits. This does not change issue acceptance or the register. The next planned action remains the first eligible issue.
+On 2026-12-18 a cross-issue local UI prototype passed `npm run verify` and the image-free browser checks, with one intentional image-dependent skip. See [UI demo](docs/ui-demo.md) for setup, evidence and limits. This does not change issue acceptance or the register.
+
+On 2026-12-19, work started on the approved [ISSUE-0001 implementation plan](docs/issues/ISSUE-0001/implementation-plan.md). The isolated TypeScript baseline at `384579f` passed `npm ci` and `npm run check` with 13 tests. This baseline predates the probe.
 
 ### Implementation prompt
 

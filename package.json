@@ -11,7 +11,7 @@
     "demo": "npm run build && tsx src/app/server.ts",
     "test": "vitest run",
     "e2e": "playwright test",
-    "check": "prettier --check src tests fixtures/ui *.config.* tsconfig.json package.json .prettierrc.json && eslint src tests *.config.* --max-warnings 0 && tsc --noEmit && npm test",
+    "check": "prettier --check . && eslint . --max-warnings 0 && tsc --noEmit && npm test",
     "verify": "npm run check && npm run build && npm run e2e"
   },
   "dependencies": {

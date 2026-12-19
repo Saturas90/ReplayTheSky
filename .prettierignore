@@ -1,9 +1,13 @@
-node_modules
-dist
-.local
-.gate-logs
-coverage
-test-results
-playwright-report
+# Generated output, local worktrees and review evidence
+node_modules/
+/dist/
+/.local/
+/.gate-logs/
+/coverage/
+/test-results/
+/playwright-report/
+*.tsbuildinfo
+
+# Keep the existing Markdown formatting, including the baseline README.
 *.md
-package-lock.json
+/package-lock.json
