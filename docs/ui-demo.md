@@ -7,7 +7,7 @@ This cross-issue prototype responds to a later UI request and does not complete 
 On 18 December 2026 this was verified with Node 26. Stop any running development server before installing on Windows to avoid an esbuild file lock.
 
 ```powershell
-npm ci --no-fund --no-audit
+npm ci
 npm exec -- playwright install chromium --only-shell # optional browser provisioning
 $env:REPLAY_DIR = '.local/demo'
 npm run demo

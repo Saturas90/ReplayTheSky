@@ -4,6 +4,8 @@ These are **planned** tests. The numerical and HTTP checks performed during plan
 
 ## Commands
 
+From the repository root, `npm config get strict-allow-scripts` must print `true`. Both `npm ci` and `npm ci --omit=dev` use this policy. npm fails with `ESTRICTALLOWSCRIPTS` when a dependency script lacks a decision. When updating dependencies, inspect each script and explicitly allow or deny it in `allowScripts` in `package.json`. See the [npm strict script configuration](https://docs.npmjs.com/cli/v11/using-npm/config/#strict-allow-scripts).
+
 Use the [selected toolchain](architecture.md). All paths, scripts and entries below are future work. From the repository root on the latest supported Node 26 LTS patch with npm:
 
 1. ISSUE-0001 bootstraps a private ESM package, installs and locks compatible dev tools, then verifies a clean `npm ci`. Later checkouts start with `npm ci`. From ISSUE-0004 also provision Chromium during setup with `npm exec -- playwright install chromium` on a supported host with browser system dependencies. No downloads during tests or demo.

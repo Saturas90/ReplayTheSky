@@ -18,6 +18,8 @@ Choose **TypeScript** for the shorter path from a changed source field to a test
 
 ## ADR-002 · Local toolchain and tests
 
+The project `.npmrc` sets `strict-allow-scripts=true` without changing global npm settings. In `package.json`, `allowScripts` permits the `esbuild@0.28.2` postinstall script and denies the install script of `fsevents`, an optional prebuilt macOS module. See the [npm project configuration](https://docs.npmjs.com/cli/v11/configuring-npm/npmrc/#per-project-config-file).
+
 Use [Node 26 LTS](https://nodejs.org/en/about/previous-releases), npm with a committed lockfile, strict TypeScript ESM, `tsx` for CLI and server, `node:http` for same-origin assets and JSON, and esbuild for plain browser TypeScript. Run `tsc` independently of transpilation, ESLint for unsafe patterns and Prettier for formatting. Pin compatible releases at first use after checking support, recent maintenance, advisories and licences.
 
 Vitest shares the TypeScript modules and fixtures with the CLI. Add fast-check for reproducible generated cases and shrinking. [Playwright](https://playwright.dev/docs/intro) supports Node 26 and tests what a Chromium user can actually read and select. Install its browser during setup. Keep the offline path independent of provider access, accounts and model services. Reassess the runner if measured startup dominates focused tests or module resolution diverges from Node. Add browser engines when a supported interaction shows portability risk. [Acceptance](acceptance.md) owns the planned setup, local demo entry point and check commands.
