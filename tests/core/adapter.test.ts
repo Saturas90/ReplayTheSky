@@ -3,8 +3,10 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'n
 import { get } from 'node:http'
 import { join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import { LosslessNumber } from 'lossless-json'
 import { expect, test } from 'vitest'
 import { loadDemo } from '../../src/adapters/demo'
+import { decodeJson } from '../../src/adapters/json'
 import { createDemoServer } from '../../src/app/http'
 import { snapshot } from '../../src/core/snapshot'
 
@@ -89,6 +91,18 @@ test('numeric identifier tokens stay exact and invalid inputs cannot be silently
   const token = JSON.stringify(firstId)
   writeFileSync(file, facts.replace(token, firstId))
   expect(snapshot(loadDemo(tmp.path).replay).events[0].detections[0].candid).toBe(firstId)
+  const adjacentId = '3367316265315015018'
+  writeFileSync(
+    file,
+    facts
+      .replace(token, firstId)
+      .replace(JSON.stringify(otherId), adjacentId)
+      .replace('"44068"', firstId)
+      .replace('"44075"', adjacentId),
+  )
+  const { replay } = loadDemo(tmp.path)
+  expect(replay.measurements.map((m) => m.observation.candid)).toEqual([firstId, adjacentId])
+  expect(replay.reports.map((r) => r.circularId)).toEqual([firstId, adjacentId, '44084'])
   for (const invalid of [
     facts.replace(token, '1e10'),
     facts.replace(token, '12.0'),
@@ -101,6 +115,22 @@ test('numeric identifier tokens stay exact and invalid inputs cannot be silently
     writeFileSync(file, invalid)
     expect(() => loadDemo(tmp.path)).toThrow()
   }
+})
+
+test('JSON decoding preserves decimal tokens and quoted text inside arrays', () => {
+  const bytes = Buffer.from('[{"origin":"a:\\"b\\\\c","value":20.000000000000001,"quoted":"20"}]')
+  expect(decodeJson(bytes)).toStrictEqual([
+    { origin: 'a:"b\\c', value: new LosslessNumber('20.000000000000001'), quoted: '20' },
+  ])
+})
+
+test.each([
+  ['equal duplicate', Buffer.from('[{"value":1,"\\u0076alue":1}]')],
+  ['conflicting duplicate', Buffer.from('{"value":1,"value":2}')],
+  ['malformed JSON', Buffer.from('[1,]')],
+  ['invalid UTF-8 inside a string', Buffer.from([0x22, 0xff, 0x22])],
+] as const)('JSON decoding rejects %s', (_, bytes) => {
+  expect(() => decodeJson(bytes)).toThrow()
 })
 
 // A synthetic grayscale control has the same format as a demo stamp.

@@ -39,4 +39,4 @@ The implementation plan was approved at Git blob `8b06385be93718237bf34ef77f5250
 
 ## Implementation status
 
-Unit 1 complete. Round 1 closed with no findings, snapshot `u1-r1/`. `npm run check` passed 13 tests. Next is unit 2, shared lossless decoding. The register is IN_PROGRESS.
+Unit 2 complete. Round 1 closed with no findings, snapshot `u2-r1/`. `npm run check` passed 18 tests. Next is unit 3, spherical geometry. The register is IN_PROGRESS.

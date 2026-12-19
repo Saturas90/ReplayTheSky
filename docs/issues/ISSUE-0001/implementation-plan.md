@@ -99,3 +99,7 @@ The following entries describe the tested changes on top of each named revision.
 ### [x] 1. Toolchain and command contract
 
 Base `384579f`. A misformatted A1 file in an isolated copy escaped the old path list and failed `prettier --check .`. Correcting it cleared the check. The first log omitted output and the repeat captured it. `npm test -- tests/core` passed 13 tests. `npx prettier --write package.json`, `npx eslint . --max-warnings 0` and `npx tsc --noEmit` passed. Independent review found no issues. `npm run check` passed with 13 tests. The probe is due in unit 5.
+
+### [x] 2. Shared lossless decoding
+
+Base `41534d4`. The parser collapsed equal duplicate members, and numeric conversion merged adjacent IDs and rounded the over-limit radius to 20. `npm test -- tests/core/adapter.test.ts` passed 10 tests covering the shared decoder and demo caller. Prettier on the three owned TypeScript files, project-wide ESLint and TypeScript checks passed. Independent review found no issues. `npm run check` passed all 18 tests.

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { crc32, inflateSync } from 'node:zlib'
-import { isLosslessNumber, parse } from 'lossless-json'
+import { decodeJson } from './json'
 
 // Callers supply fixed filenames or an independently reconstructed stamp name.
 function read(dir: string, file: string, limit: number) {
@@ -16,20 +16,9 @@ function read(dir: string, file: string, limit: number) {
 }
 
 export function readData(dir: string, file: 'replay.json' | 'sample-markers.json') {
-  const text = new TextDecoder('utf-8', { fatal: true }).decode(read(dir, file, 5 * 1024 * 1024))
-  // lossless-json catches conflicting duplicates. Count members too, since it
-  // otherwise accepts repeated keys with identical values.
-  let members = -1 // the reviver also visits the root
-  const data = parse(text, function (this: unknown, key, value) {
-    if (!Array.isArray(this)) members++
-    if (!isLosslessNumber(value)) return value
-    return key === 'candid' || key === 'circularId' ? value.value : Number(value.value)
-  })
-  for (const [token] of text.matchAll(/"(?:[^"\\]|\\.)*"|:/g)) {
-    if (token === ':') members--
-  }
-  if (members !== 0) throw new Error('Duplicate JSON member')
-  return data
+  return decodeJson(read(dir, file, 5 * 1024 * 1024), (key, token) =>
+    key === 'candid' || key === 'circularId' ? token : Number(token),
+  )
 }
 
 // The supplied stamps are non-interlaced, 63 × 63, 8-bit grayscale PNGs.
