@@ -1,0 +1,76 @@
+import { test, expect } from 'vitest'
+import * as fc from 'fast-check'
+import { separation } from '../../src/core/angles'
+import { plane, anchored } from '../../src/web/projection'
+import { fraction, instant } from '../../src/web/timeline'
+
+test.each([
+  [149.9287, 0.4177, 149.9287041, 0.4184451, 2.6824],
+  [303.73743, 81.77884, 303.7429, 81.7794, 3.463],
+  [359.999, 0, 0.001, 0, 7.2],
+  [0, 90, 135, 90, 0],
+  [0, 0, 180, 0, 648000],
+])('angular separation from (%d,%d) to (%d,%d)', (a, b, c, d, expected) => {
+  const first = { raDeg: a, decDeg: b },
+    second = { raDeg: c, decDeg: d }
+  expect(Math.abs(separation(first, second) - expected)).toBeLessThan(0.01)
+  expect(separation(second, first)).toBeCloseTo(expected, 3)
+})
+
+test('north is up, increasing RA points left and the back hemisphere is clipped', () => {
+  const p = plane({ raDeg: 0, decDeg: 0, fov: 90 }, 800, 400)
+  const projected = p.project({ raDeg: 45, decDeg: 0 })!
+  expect(projected.x).toBeCloseTo(0)
+  expect(projected.y).toBeCloseTo(200)
+  expect(p.inverse({ x: 400, y: 0 }).decDeg).toBeCloseTo(26.565051, 5)
+  expect(p.project({ raDeg: 180, decDeg: 0 })).toBeNull()
+  const b = plane({ raDeg: 303.73743, decDeg: 81.77884, fov: 1 / 60 }, 600, 400)
+  const v = b.project({ raDeg: 303.7429, decDeg: 81.7794 })!
+  expect(v.x).toBeCloseTo(271.84, 1)
+  expect(v.y).toBeCloseTo(179.84, 1)
+})
+
+test('inverse projection and anchored zoom stay at the pointer across the seam', async () => {
+  await fc.assert(
+    fc.property(
+      fc.integer({ min: -88, max: 88 }),
+      fc.integer({ min: 0, max: 360 }),
+      fc.integer({ min: 0, max: 700 }),
+      fc.integer({ min: 0, max: 400 }),
+      (decDeg, raDeg, x, y) => {
+        const cam = { raDeg, decDeg, fov: 90 },
+          p = plane(cam, 700, 400)
+        const mark = p.inverse({ x, y })
+        const round = p.project(mark)!
+        expect(round.x).toBeCloseTo(x, 6)
+        expect(round.y).toBeCloseTo(y, 6)
+        const still = anchored(cam, mark, { x, y }, 700, 400)
+        expect(separation(still, cam)).toBeLessThan(0.01)
+        const zoom = anchored({ ...cam, fov: 50 }, mark, { x, y }, 700, 400)
+        const result = plane(zoom, 700, 400).project(mark)!
+        expect(result.x).toBeCloseTo(x, 6)
+        expect(result.y).toBeCloseTo(y, 6)
+      },
+    ),
+    {
+      examples: [
+        [80, 0, 350, 25],
+        [-80, 359, 350, 375],
+      ],
+    },
+  )
+})
+test('UTC ruler maps edges, centre and initial cursor both ways', () => {
+  const left = Date.parse('2026-03-21T08:00:00Z'),
+    span = 108000000
+  for (const [stamp, ratio] of [
+    ['2026-03-21T08:00:00Z', 0],
+    ['2026-03-21T23:00:00Z', 0.5],
+    ['2026-03-22T08:01:00Z', 0.8005555555555556],
+    ['2026-03-22T14:00:00Z', 1],
+  ] as const) {
+    const at = Date.parse(stamp)
+    expect(fraction(at, left, span)).toBeCloseTo(ratio, 8)
+    expect(instant(ratio * 970, 970, left, span)).toBeCloseTo(at, 1)
+  }
+})

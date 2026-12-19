@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0c111d" />
+    <title>ReplayTheSky</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/main.css" />
+    <script defer src="/main.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg aria-hidden="true" viewBox="0 0 56 40">
+          <path
+            fill="currentColor"
+            d="M37 5C14 6 1 18 2 26c2 8 13 9 26 6C17 33 5 31 6 25 7 18 22 8 37 6zm9-5 2 6 6 2-6 2-2 6-2-6-6-2 6-2zM38 22v15l-9-7.5zm11 0v15l-9-7.5z"
+          /></svg
+        >ReplayTheSky
+      </div>
+      <nav aria-label="Workspace">
+        <button data-act="map" aria-current="page">Sky Map</button
+        ><button data-act="events">Events</button><button data-act="saved">Saved</button>
+      </nav>
+      <div id="searchBox">
+        <span id="glass"></span
+        ><input
+          id="search"
+          type="search"
+          aria-label="Find an event"
+          role="combobox"
+          aria-controls="results"
+          aria-expanded="false"
+          aria-autocomplete="list"
+          placeholder="Find an event"
+          autocomplete="off"
+        />
+        <div id="results" class="menu" role="listbox" hidden></div>
+      </div>
+      <div id="actions"></div>
+      <div id="settings" class="menu" hidden>
+        <h3>Display</h3>
+        <label><input id="reduce" type="checkbox" />Reduce motion</label>
+        <label><input id="large" type="checkbox" />Larger map labels</label>
+        <button data-act="about">About this replay</button>
+        <button data-act="reset">Reset demo</button>
+      </div>
+    </header>
+    <main>
+      <section id="map" aria-label="Sky map" tabindex="0">
+        <canvas aria-hidden="true" id="sky"></canvas>
+        <div id="points"></div>
+        <div id="tools"></div>
+        <div class="menu" id="layers" hidden></div>
+        <div id="legend"></div>
+        <span id="credit">Illustrative sky</span>
+        <div id="catalog" hidden></div>
+      </section>
+      <aside aria-label="Event details" id="details" hidden></aside>
+    </main>
+    <footer aria-label="Replay">
+      <div id="transport">
+        <div id="buttons"></div>
+        <div id="time">
+          <button id="dateBtn" data-act="time" title="Go to time">
+            <span id="date"></span><strong id="clock"></strong>
+          </button>
+          <button id="demo" data-act="about"><i></i>Demo replay</button>
+        </div>
+      </div>
+      <div id="timeline">
+        <div
+          id="track"
+          role="slider"
+          aria-label="Replay time UTC"
+          tabindex="0"
+          aria-orientation="horizontal"
+        >
+          <div id="ticks"></div>
+          <div class="rail"></div>
+          <div class="needle"></div>
+        </div>
+        <div id="milestones"></div>
+      </div>
+      <div id="speeds" class="menu" hidden></div>
+    </footer>
+    <dialog id="modal" aria-labelledby="modalHeading"></dialog>
+    <div id="announcer" class="sr" role="status"></div>
+    <div id="fault" role="alert" hidden>
+      Could not load replay. <button data-act="reset">Retry</button>
+    </div>
+  </body>
+</html>

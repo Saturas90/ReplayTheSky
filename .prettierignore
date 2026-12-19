@@ -1,0 +1,9 @@
+node_modules
+dist
+.local
+.gate-logs
+coverage
+test-results
+playwright-report
+*.md
+package-lock.json

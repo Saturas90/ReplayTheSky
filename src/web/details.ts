@@ -1,0 +1,137 @@
+import { arcsecond } from '../core/angles'
+import type { CaseView, Observation, Position, Sample, Stamp } from '../core/view'
+import { btn, esc, icon, clock, date, external, stampTime } from './ui'
+import { plane } from './projection'
+import { localFov } from './map'
+
+const kindName = (kind: Stamp['kind']) => (kind === 'Template' ? 'Reference' : kind)
+function field(p: Position, d?: Observation) {
+  const w = 420,
+    h = 204
+  const projection = plane({ ...p, fov: localFov(p, w, h) }, w, h)
+  const v = d && projection.project(d)
+  const r = projection.scale * Math.tan(p.radiusArcsec * arcsecond)
+  const unit = p.radiusArcsec / 2
+  const width = projection.scale * Math.tan(unit * arcsecond)
+  const candidate =
+    v && Math.abs(v.x - w / 2) < w / 2 && Math.abs(v.y - h / 2) < h / 2
+      ? `<g transform="translate(${v.x},${v.y})" stroke="#7ef9ce" stroke-width="1.7"><path d="M-13 0h9m8 0h9M0 -13v9m0 8v9"/><circle r="2" fill="#d3fff8"/></g>`
+      : ''
+  return `<button class="field" data-act="field" aria-label="Zoom to field" title="Zoom to field">
+ <svg viewBox="0 0 ${w} ${h}" aria-hidden="true">
+ <circle cx="210" cy="102" r="${r}" fill="#b68efa0a" stroke="#d3a6ff" stroke-width="1.65" stroke-dasharray="6 5"/>
+ <circle cx="210" cy="102" r="2.8" fill="#f3f5ff"/>
+ ${candidate}
+ <g stroke="#cdd5e9" stroke-width="1.4"><path d="M394 174v9m0-4.5h-${width}m0-4.5v9"/></g>
+ <text x="${394 - width / 2}" y="169" fill="#f5f7fc" text-anchor="middle" font-size="14">${Number(unit.toPrecision(3))}″</text>
+ </svg><span>Position comparison</span>${icon('expand', 18)}</button>`
+}
+function strip(obs: Observation) {
+  return `<div class="strip">${obs.cutouts
+    .map(
+      (im, i) => `<button data-image="${i}" aria-label="Open ${kindName(im.kind)}">
+ <span class="thumb">${image(im)}</span>${kindName(im.kind)}</button>`,
+    )
+    .join('')}</div>`
+}
+export function image(im: Stamp) {
+  return im.src
+    ? `<img src="${esc(im.src)}" alt="${kindName(im.kind)} cutout">`
+    : '<span class="missing">Image unavailable</span>'
+}
+export function comparison(d: Observation, i: number) {
+  const im = d.cutouts[i]
+  return `<div class="tabs">${d.cutouts.map((s, n) => `<button aria-pressed="${n === i}" data-image="${n}">${kindName(s.kind)}</button>`).join('')}</div>
+ <div class="enlarged">${image(im)}</div><p>${esc(d.objectId)} · ${esc(d.band)} band<br>Detection <code>${esc(d.candid)}</code></p>
+ <p>Observed at ${stampTime(d.observedAt)}<br>Available in demo ${stampTime(d.availableAt)}</p>
+ <p>${im.kind === 'Template' ? 'The reference may combine several epochs. ' : ''}Preview brightness scales may differ.</p>
+ ${external(im.sourceUrl || d.url, 'ZTF via Fink')}`
+}
+export function details(
+  e: CaseView | undefined,
+  sample: Sample | undefined,
+  obs: Observation | undefined,
+  saved: boolean,
+  expanded: boolean,
+) {
+  if (!e && !sample) return ''
+  const name = esc(sample?.id ?? e!.name)
+  const sub = sample ? 'Simulated marker' : esc(e!.mission) + ' <em>·</em> ' + esc(e!.type)
+  const toolbar = `<div class="detailsHead"><h2>Event details</h2>${!sample ? btn('bookmark', saved ? 'Remove bookmark' : 'Save event', 'bookmark', 21) : ''}${btn('close', 'Close details', 'close', 25)}</div>`
+  const mobile = `<button data-act="sheet" class="summary" aria-expanded="${expanded}"><b>${name}</b><span>${sample ? 'Simulated marker' : obs?.inside ? 'Optical candidate' : esc(e!.type)}</span>${icon(expanded ? 'down' : 'up')}</button>`
+  const intro = `${mobile}<div class="sheetInside">${toolbar}<h1>${name}</h1><p class="origin">${sub}</p>`
+  if (sample)
+    return (
+      intro +
+      `<div class="empty">${sample.type} · RA ${sample.raDeg}° · Dec ${sample.decDeg}°<p>This fictional point is for testing the map. It carries no observational evidence.</p><button class="link" data-act="events">Browse events</button></div></div>`
+    )
+  const p = e!.position
+  const mention = e!.reports.find((r) => r.mention?.candid === obs?.candid && r.mention)
+  const status = obs
+    ? obs.inside
+      ? 'Optical candidate'
+      : obs.inside === false
+        ? 'Outside region'
+        : 'Optical observation'
+    : 'X-ray localization'
+  return (
+    intro +
+    `${p ? field(p, obs) : '<p class="empty">No position available</p>'}
+ <div class="candidate"><i></i><b>${status}</b> <span>${esc(obs?.objectId ?? p?.instrument ?? '')}</span></div>
+ <dl>
+ ${obs ? `<div><dt>Separation</dt><dd>${obs.separation === null ? 'Unknown' : obs.separation.toFixed(2) + '″'}</dd></div>` : p ? `<div><dt>Right ascension</dt><dd>${p.raDeg.toFixed(4)}°</dd></div><div><dt>Declination</dt><dd>${p.decDeg > 0 ? '+' : ''}${p.decDeg.toFixed(4)}°</dd></div>` : ''}
+ ${p ? `<div><dt><button data-act="evidence" title="${p.confidence * 100}% localization confidence">Error radius ${icon('info', 14)}</button></dt><dd>${p.radiusArcsec}″</dd></div>` : ''}
+ ${obs ? `<div><dt>Magnitude</dt><dd>${obs.mag.toFixed(2)} ${esc(obs.band)}</dd></div>` : ''}
+ </dl>
+ ${obs ? strip(obs) : '<p class="empty">No optical observation available at this time.</p>'}
+ <div class="sources">${p ? external(p.url, 'GCN ' + p.circularId) : ''}${obs ? external(obs.url, 'ZTF / Fink') : ''}<button data-act="evidence">Evidence ${icon('expand', 15)}</button></div>
+ ${mention ? `<p class="follow">${external(mention.url, 'GCN ' + mention.circularId)} describes this candidate. The association remains open.</p>` : ''}</div>`
+  )
+}
+function curve(rows: Observation[], selected: Observation) {
+  const minT = Math.min(...rows.map((d) => d.observedAt)),
+    maxT = Math.max(...rows.map((d) => d.observedAt))
+  const low = Math.min(...rows.map((d) => d.mag - d.magError)) - 0.1,
+    high = Math.max(...rows.map((d) => d.mag + d.magError)) + 0.1
+  const y = (m: number) => 25 + ((m - low) / (high - low)) * 98
+  const bands = [...new Set(rows.map((d) => d.band))]
+  return `<h3>Light curve</h3><div class="plot">
+ <svg viewBox="0 0 430 170" role="group" aria-label="Magnitude by observation time">
+ <text x="5" y="12">mag</text>
+ ${[low, (high + low) / 2, high].map((m) => `<path d="M47 ${y(m)}H417" stroke="#35435b"/><text x="5" y="${y(m) + 4}">${m.toFixed(2)}</text>`).join('')}
+ ${rows
+   .map((d) => {
+     const x = minT === maxT ? 230 : 86 + ((d.observedAt - minT) / (maxT - minT)) * 290
+     const color = ['#80f4d0', '#f4d878', '#c69af7'][bands.indexOf(d.band) % 3]
+     return `<g data-point="${d.candid}" tabindex="0" role="button" aria-label="${date(d.observedAt, false)} ${clock(d.observedAt, true)} · ${d.mag} ${esc(d.band)}" stroke="${color}">
+ <path stroke-width="2" d="M${x} ${y(d.mag - d.magError)}v${y(d.mag + d.magError) - y(d.mag - d.magError)}m-6 0h12M${x - 6} ${y(d.mag - d.magError)}h12"/>
+ <circle cx="${x}" cy="${y(d.mag)}" r="6" fill="${color}"/>
+ <circle cx="${x}" cy="${y(d.mag)}" r="13" fill="transparent" stroke-width="${d === selected ? 1.5 : 0}"/></g>`
+   })
+   .join('')}
+ ${(minT === maxT ? [minT] : [minT, maxT]).map((t, i) => `<text x="${minT === maxT ? 230 : i ? 376 : 86}" y="144" text-anchor="middle">${date(t, false)} ${clock(t)}</text>`).join('')}
+ <text x="230" y="166" text-anchor="middle">Observed at · UTC</text></svg></div>
+ <div class="choices">${rows.map((d) => `<button data-point="${d.candid}" aria-pressed="${selected === d}">${date(d.observedAt, false)} · ${d.mag.toFixed(2)} ${esc(d.band)}</button>`).join('')}</div>`
+}
+export function evidence(e: CaseView, o?: Observation) {
+  const p = e.position
+  return `<p>${esc(e.mission)} · ${esc(e.type)}</p>
+ ${p ? `<p>${esc(p.instrument)} reports a ${p.radiusArcsec}″ radius at ${Math.round(p.confidence * 100)}% confidence. This confidence describes the position uncertainty. The chance of a shared origin is unknown.</p>` : ''}
+ ${
+   o
+     ? `<p>${esc(o.objectId)} ${o.inside === null ? 'has no comparable position' : `is ${o.separation!.toFixed(4)}″ from the centre, ${o.inside ? 'inside' : 'outside'} the reported circle`}. Its position error is unknown. A physical association remains open.</p>
+ ${curve(e.detections, o)}
+ <p>${o.mag} ± ${o.magError} mag · ${esc(o.band)} band<br>Observed at ${stampTime(o.observedAt)}<br>Available in demo ${stampTime(o.availableAt)}<br>RA ${o.raDeg}° · Dec ${o.decDeg}°<br>Detection <code>${o.candid}</code> · ${external(o.url, 'ZTF / Fink')}</p>${strip(o)}`
+     : ''
+ }
+ <h3>Report history</h3>
+ ${e.reports
+   .map(
+     (r) => `<article>${external(r.url, 'GCN ' + r.circularId)} · ${esc(r.label)}
+ <p>Published ${stampTime(r.publishedAt)}<br>Available in demo ${stampTime(r.availableAt)}</p>
+ ${r.positions.map((p) => `<p>${esc(p.instrument)} · ${p.frame} · ${p.radiusArcsec}″<br>RA ${p.raDeg.toFixed(4)}° · Dec ${p.decDeg.toFixed(4)}°</p>`).join('')}
+ ${r.mention ? `<p>The team proposed ${esc(r.mention.objectId)} as a candidate. ${r.mention.candid ? 'Matching detection ' + r.mention.candid : 'No unique detection.'}</p>` : ''}
+ <button data-jump="${r.availableAt}">View this step</button></article>`,
+   )
+   .join('')}`
+}

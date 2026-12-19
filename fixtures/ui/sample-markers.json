@@ -1,0 +1,14 @@
+{
+  "synthetic": true,
+  "notice": "Invented controls for the offline map. These have no astronomical significance.",
+  "markers": [
+    { "synthetic": true, "id": "DEMO-01", "type": "X-ray", "raDeg": 173, "decDeg": -15 },
+    { "synthetic": true, "id": "DEMO-02", "type": "X-ray", "raDeg": 129, "decDeg": 11 },
+    { "synthetic": true, "id": "DEMO-03", "type": "X-ray", "raDeg": 140, "decDeg": -12 },
+    { "synthetic": true, "id": "DEMO-04", "type": "Gamma-ray", "raDeg": 178, "decDeg": 6 },
+    { "synthetic": true, "id": "DEMO-05", "type": "Gamma-ray", "raDeg": 116, "decDeg": 2 },
+    { "synthetic": true, "id": "DEMO-06", "type": "Optical", "raDeg": 121, "decDeg": 16 },
+    { "synthetic": true, "id": "DEMO-07", "type": "Optical", "raDeg": 171, "decDeg": -6 },
+    { "synthetic": true, "id": "DEMO-08", "type": "Optical", "raDeg": 126, "decDeg": -17 }
+  ]
+}

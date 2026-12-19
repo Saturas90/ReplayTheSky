@@ -1,0 +1,34 @@
+{
+  "name": "replay-the-sky",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=26 <27"
+  },
+  "scripts": {
+    "build": "esbuild src/web/main.ts --bundle --outdir=dist --target=es2022 --loader:.woff2=file --asset-names=[name] --legal-comments=linked",
+    "demo": "npm run build && tsx src/app/server.ts",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "check": "prettier --check src tests fixtures/ui *.config.* tsconfig.json package.json .prettierrc.json && eslint src tests *.config.* --max-warnings 0 && tsc --noEmit && npm test",
+    "verify": "npm run check && npm run build && npm run e2e"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.2",
+    "lossless-json": "4.3.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "esbuild": "0.28.2",
+    "eslint": "10.17.0",
+    "fast-check": "5.0.1",
+    "prettier": "3.10.3",
+    "tsx": "4.23.16",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.76.0",
+    "vitest": "5.1.2"
+  }
+}
