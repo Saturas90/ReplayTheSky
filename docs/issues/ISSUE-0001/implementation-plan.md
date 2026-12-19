@@ -111,3 +111,20 @@ Base `4852506`. An initial counterexample run reported two unhandled promise err
 ### [x] 4. Normalization and decision
 
 Base `f46a9fb`. Converting both `0.33333333333333333` and `0.33333333333333334` arcmin to a binary float first produced 20 arcsec. The new decision qualifies the first and defers the second. `npm test -- tests/core/position.test.ts` passed 35 cases after adding the directory check. The adapter represents an explicitly unknown radius as `null`. A missing field or a radius that cannot be represented as a finite positive number in arcseconds is invalid. The three owned files passed Prettier, project-wide ESLint and TypeScript checks. Independent review found no issues. `npm run check` passed 57 tests.
+
+### [x] 5. Offline CLI and acceptance
+
+Base `b1f422a`. The probe script was initially absent. The first isolated test run counted a local tsx pipe as an external attempt. The guard now denies this pipe separately. Independent review identified U5-01. The existing A1 case now also checks the entire allowed input including the radius. `npm test -- tests/core/probe.test.ts` passed seven cases after the correction. Prettier on the changed test, `npx eslint . --max-warnings 0` and `npx tsc --noEmit` passed.
+
+The isolated test stages the executable TypeScript modules, required packages and A1 fixture outside the checkout. Node file permissions restrict reads. The preloaded guard records connection and DNS attempts before throwing. Both negative controls caught the error and still triggered the marker. These checks cover the instrumented Node APIs. Worker and child process permissions remain enabled for the toolchain. This is not a system-wide network sandbox.
+
+Final checks used Node 26.5.0 and npm 11.17.0 on the versioned project plus the CLI changes, excluding unrelated drafts.
+
+| Command | Result |
+| --- | --- |
+| `npm ci` | Exit 0, 141 packages installed. The esbuild approval warning remained. |
+| `npm run probe -- fixtures/a/position.json` | Exit 0. Only `origin` (GCN/44075/FXT), `raDeg` (149.9287), `decDeg` (0.4177) and `radiusArcsec` (10). |
+| `npm test -- tests/core` | All 64 tests in four files passed. |
+| `npm run check` | Formatting, lint, type checking and all 64 tests passed. |
+
+No CI workflows were present. Browser, live service and storage checks are outside this issue. Human acceptance is pending.

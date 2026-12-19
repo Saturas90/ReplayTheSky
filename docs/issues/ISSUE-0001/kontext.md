@@ -8,16 +8,17 @@
 - `docs/event-correlation.md:33`: stationary J2000 circles with `0 < r <= 20″` generate work. Unsupported cases have reasons. `docs/event-correlation.md:36`: vector separation, coordinate validation and inclusive full-precision comparison.
 - `docs/acceptance.md:72`: B3 is 3.4630″ ± 0.01″. `docs/acceptance.md:84`: C05 seam is 7.2″ and C06 converts 3′ to 180″. `docs/acceptance.md:124`: PROP1 generates geometric controls and records failing seeds.
 - `docs/architecture.md:36`–`58`: Cone fields and field-level rejection. Decode lossless JSON before Zod and reject duplicate members.
-- `src/adapters/demo.ts:23`: the J2000 literal rejects an unknown frame, which the probe must defer. `src/adapters/files.ts:18`–`32`: reuse lossless decoding and duplicate checks while keeping the demo filename and numeric projection rules with their caller.
+- `src/adapters/demo.ts:23` restricts the demo to J2000. The probe defers an unknown frame. `src/adapters/files.ts:18` retains demo file and numeric projection rules. `src/adapters/json.ts:3` provides the shared UTF-8 and duplicate-checked decoder.
 - `src/core/view.ts:1`, `src/core/angles.ts:6` and `src/core/snapshot.ts:86`: shared direction, spherical separation and its existing snapshot caller. `tests/core/geometry.test.ts:7`: deterministic controls already cover A, B3, C05, a pole and an antipode.
-- `src/adapters/demo.ts:127`–`132` and `tests/core/adapter.test.ts:86` cover the demo decoder's callers and ID regression test. The snapshot reports containment at `src/core/snapshot.ts:91`. See `tests/core/adapter.test.ts:43` for the existing assertion.
+- `src/adapters/demo.ts:127`–`132` and `tests/core/adapter.test.ts:104` cover the demo decoder's callers and ID regression test. The snapshot reports containment at `src/core/snapshot.ts:91`. See `tests/core/adapter.test.ts:47` for the existing assertion.
+- `src/app/probe.ts:4` calls `src/adapters/position.ts:21` for decoding and `src/core/position.ts:75` for the decision after validation at `src/core/position.ts:34`. The real CLI cases are at `tests/core/probe.test.ts:73` (A1) and `tests/core/probe.test.ts:102` (A6).
 - `docs/acceptance.md:56` covers the A6 variation. `docs/issues/ISSUE-0001/architecture.md:7` and `docs/issues/ISSUE-0001/architecture.md:17` govern the application boundary and the decimal limits.
 
 ## Tests and existing work
 
 The existing geometry suite passed in isolation. During the architecture check, the demo accepted the original fixture and rejected the same 44075 position with `frame` set to `"unknown"`. The A, B3 and C05 separations met the tolerance. The same north pole at RA 0° and 135° gave a residual of about 2.33 × 10⁻¹¹ arcsec. See `architecture-probe-r1.log` in the issue gate logs. These observations cover the existing demo and geometry only.
 
-Run the four commands listed in the issue. Check A at 2.6824″, B3 and C05 against independent expectations. Exercise invalid values, deferrals, radius boundaries and generated geometry. Existing `package.json` and `src/core/angles.ts` are unaccepted setup. At baseline, `package.json:9`–`16` lacked `probe`. The original `check` used `prettier --check` and covered only `fixtures/ui` among fixtures, leaving the planned `fixtures/a/position.json` outside its scope. See `docs/acceptance.md:9`–`11` for the expected commands.
+The [implementation record](implementation-plan.md#implementation-record) covers all four commands in `docs/acceptance.md:9`–`11`, the independent controls, both pole regressions, radius boundaries and CLI isolation. The baseline lacked the probe script and omitted the A1 fixture from the formatting check. Units 1 and 5 addressed those gaps.
 
 ## Deliberately irrelevant
 
@@ -25,7 +26,7 @@ Live provider access, later report extraction, browser, persistence and physical
 
 ## Deferred
 
-None identified in this draft.
+None.
 
 ## Stand
 
@@ -39,4 +40,4 @@ The implementation plan was approved at Git blob `8b06385be93718237bf34ef77f5250
 
 ## Implementation status
 
-Unit 4 complete. Round 1 closed with no findings, snapshot `u4-r1/`. `npm run check` passed 57 tests. Next is unit 5. The CLI calls `decodePosition(path)` in `src/adapters/position.ts` and passes a successful result’s value to `decidePosition` in `src/core/position.ts`. The register is IN_PROGRESS.
+All five units passed independent review and the project gate. Unit 5, round 1, closed with U5-01 addressed. Snapshot `u5-r1/` and `u5-r1-corrections.md` are in the issue gate logs. Final A1 and A6 checks passed, with 64 passing tests in four files. No open findings. The register is REVIEW. Next step is human acceptance before marking DONE and assessing readiness of ISSUE-0002.

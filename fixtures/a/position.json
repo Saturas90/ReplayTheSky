@@ -1,0 +1,10 @@
+{
+  "origin": "GCN/44075/FXT",
+  "shape": "circle",
+  "frame": "J2000",
+  "raDeg": 149.9287,
+  "decDeg": 0.4177,
+  "radius": { "value": 10, "unit": "arcsec" },
+  "confidence": 0.9,
+  "stationary": true
+}

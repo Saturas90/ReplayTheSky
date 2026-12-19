@@ -7,6 +7,7 @@
     "node": ">=26 <27"
   },
   "scripts": {
+    "probe": "node --import tsx src/app/probe.ts",
     "build": "esbuild src/web/main.ts --bundle --outdir=dist --target=es2022 --loader:.woff2=file --asset-names=[name] --legal-comments=linked",
     "demo": "npm run build && tsx src/app/server.ts",
     "test": "vitest run",
