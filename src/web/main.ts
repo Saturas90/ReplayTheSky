@@ -1,7 +1,10 @@
 import './style.css'
 import type { Snapshot } from '../core/view'
+import { Atlas } from './atlas'
+import { locationId, type Target } from './overview'
 import { SkyMap } from './map'
-import { Timeline } from './timeline'
+import { Timeline, displayedTime, interval, type Move } from './timeline'
+import { compatible, focusControl, focusToken, linkFor, readLink } from './navigation'
 import { comparison, details, evidence } from './details'
 import { get, btn, esc, icon, clock, date, external, storage } from './ui'
 
@@ -12,8 +15,87 @@ const search = get<HTMLInputElement>('search'),
   results = get('results')
 const modal = get<HTMLDialogElement>('modal')
 const aside = get('details')
-const sky = new SkyMap()
-const timeline = new Timeline(load)
+const sky = new SkyMap(() => saveView())
+const timeline = new Timeline(load, () => saveView())
+function pickPosition(group: Target[]) {
+  if (group.length === 1) {
+    const { event, position } = group[0]
+    saveView()
+    choose(event.name, false, locationId(position))
+    saveView(true)
+  } else {
+    dialog(
+      'Overlapping positions',
+      '<p>Choose an event and instrument at this cutoff.</p><div class="choices">' +
+        group
+          .map(
+            ({ event, position: p }) =>
+              `<button data-event="${esc(event.name)}" data-locator="${esc(locationId(p))}">${esc(event.name)} · ${esc(p.instrument)} · GCN ${esc(p.circularId)} #${p.ordinal} · RA ${p.raDeg}° Dec ${p.decDeg}°</button>`,
+          )
+          .join('') +
+        '</div>',
+      'picker',
+    )
+  }
+}
+const atlas = new Atlas(
+  pickPosition,
+  () => saveView(),
+  () => {
+    render()
+    saveView()
+  },
+)
+let locator = ''
+let navigating = false
+let savedFrame = 0
+function saveView(push = false, focus = focusToken()) {
+  if (!state || navigating) return
+  const p = linkFor(state)
+  p.set('view', atlas.active ? 'atlas' : 'map')
+  if (tab !== 'map') p.set('tab', tab)
+  if (selected) p.set('event', selected)
+  if (simulated) p.set('sample', simulated)
+  const preferred = current()?.position
+  const origin = locator || (preferred ? locationId(preferred) : '')
+  if (origin) p.set('position', origin)
+  const point = selection().obs
+  if (point) p.set('candid', point.candid)
+  if (modal.open && modal.dataset.kind === 'evidence') p.set('evidence', '1')
+  const image = modal.querySelector<HTMLElement>('.tabs [aria-pressed=true]')?.dataset.image
+  if (modal.open && image !== undefined) p.set('image', image)
+  if (expanded) p.set('expanded', '1')
+  if (!open) p.set('closed', '1')
+  if (search.value && entries().length) p.set('q', search.value)
+  if (atlas.active) atlas.save(p)
+  sky.save(p)
+  timeline.save(p)
+  if (modal.open && !['image', 'evidence'].includes(modal.dataset.kind ?? ''))
+    focus = focusToken(lastFocus)
+  const url = '#sky?' + p
+  const entry = {
+    focus,
+    searching: !results.hidden,
+    returnTo: modal.open ? focusToken(lastFocus) : undefined,
+  }
+  if (push && url !== location.hash) history.pushState(entry, '', url)
+  else history.replaceState(entry, '', url)
+}
+function leaveAtlas(keepPosition = false) {
+  atlas.active = false
+  if (!keepPosition) locator = ''
+}
+function showAtlas() {
+  timeline.pause()
+  if (!current()) {
+    selected = state.events[0]?.name ?? ''
+    simulated = ''
+  }
+  atlas.active = true
+  expanded = false
+  render()
+  atlas.focus()
+}
 const small = matchMedia('(max-width: 1000px)')
 let state: Snapshot
 let selected = '',
@@ -27,6 +109,7 @@ let lastFocus: HTMLElement | null = null,
 let activeResult = -1
 let generation = 0,
   controller: AbortController | undefined
+let failedMove: Move | undefined
 let saved: string[] = []
 try {
   const values = JSON.parse(storage('saved') ?? '[]')
@@ -65,54 +148,248 @@ document.addEventListener(
 
 function clearDialog() {
   if (modal.open) modal.close()
+  delete modal.dataset.kind
   modal.replaceChildren()
 }
 
-async function load(at?: number, step?: 'next' | 'prev', active = () => true) {
+function navigationLock(locked: boolean) {
+  navigating = locked
+  for (const el of document.querySelectorAll<HTMLElement>('header,main,footer')) el.inert = locked
+}
+
+function navigate() {
+  navigationLock(true)
+  timeline.pause()
+  document.getElementById('datasetPicker')?.remove()
+  clearDialog()
+  closeMenus()
+  hideResults()
+  search.value = ''
+  selected = simulated = candid = ''
+  expanded = false
+  open = true
+  leaveAtlas()
+  sky.reset()
+  switchTab('map')
+  get<HTMLInputElement>('skipGaps').checked = false
+  // Back changes the URL synchronously. Do not retain a later snapshot or
+  // cached pixels under the earlier link while its replacement is pending.
+  if (state) {
+    previousDetails = ''
+    aside.hidden = true
+    aside.replaceChildren()
+    get('catalog').replaceChildren()
+    sky.update({ ...state, events: [], markers: [] }, undefined, undefined, undefined)
+    timeline.clear()
+  }
+  for (const key of ['announcer', 'elapsed', 'date', 'clock', 'fixedCutoff']) get(key).textContent = ''
+  const link = readLink()
+  void load(
+    link
+      ? {
+          at: Number(link.get('at')),
+          observed: link.has('observed') ? Number(link.get('observed')) : undefined,
+        }
+      : {},
+    link,
+  )
+}
+
+function chooseDataset(opening: Snapshot) {
+  history.replaceState(null, '', '#sky?set=unavailable')
+  document.body.append(get<HTMLTemplateElement>('datasetChoice').content.cloneNode(true))
+  const picker = get<HTMLDialogElement>('datasetPicker')
+  get('datasetName').textContent = opening.source
+  picker.oncancel = (e) => e.preventDefault()
+  get('useDataset').onclick = reset
+  picker.showModal()
+}
+
+function restoreLink(link: URLSearchParams) {
+  const name = link.get('event')
+  selected = name ?? (link.has('sample') || link.has('tab') ? '' : (state.events[0]?.name ?? ''))
+  simulated = link.get('sample') ?? ''
+  atlas.active = link.get('view') !== 'map'
+  const event = current()
+  if ((name && !event) || (simulated && (!sample() || name))) {
+    selected = simulated = ''
+    switchTab('events')
+    get('announcer').textContent = 'Case unavailable at this time. Choose from Events.'
+    return false
+  }
+  const position = link.get('position')
+  const point = link.get('candid')
+  // Parameters from a later position or detection cannot supply a camera,
+  // comparison, search term, dialog or focus to this earlier view.
+  if (
+    (position && !event?.directions.some((p) => locationId(p) === position)) ||
+    (point && !event?.detections.some((d) => d.candid === point)) ||
+    Number(link.get('at')) !== state.at ||
+    (state.observed !== undefined && Number(link.get('observed')) !== state.observed)
+  )
+    return false
+  locator = position ?? ''
+  candid = point ?? ''
+  open = !link.has('closed')
+  expanded = link.has('expanded')
+  search.value = link.get('q') ?? ''
+  if (!entries().length) search.value = ''
+  const target = link.get('tab')
+  if (target === 'events' || target === 'saved') switchTab(target)
+  if (atlas.active) atlas.restore(link)
+  return true
+}
+
+async function readSnapshot(response: Response): Promise<Snapshot> {
+  if (!response.ok) throw Error('Replay unavailable')
+  const data: Snapshot = await response.json()
+  if (
+    typeof data.source !== 'string' ||
+    !Object.hasOwn(replayModes, data.source) ||
+    typeof data.revision !== 'string' ||
+    !data.revision
+  )
+    throw Error('Unknown replay dataset')
+  return data
+}
+
+async function load(move: Move = {}, link?: URLSearchParams) {
+  const { at, step, active, observed } = move
   const id = ++generation
   controller?.abort()
   controller = new AbortController()
+  const options = { signal: controller.signal, cache: 'no-store' as const }
+  const stale = () => id !== generation || (active && !active())
+  const restoring = navigating
+  const push = !restoring && !move.replace
+  // Keep the initiating control in Back history when Retry repeats this move.
+  if (push && move !== failedMove) saveView()
+  failedMove = undefined
+  get('fault').hidden = true
   clearDialog()
   try {
-    const args = at === undefined ? '' : '?at=' + Math.round(at) + (step ? '&step=' + step : '')
-    const res = await fetch('/api/view' + args, { signal: controller.signal, cache: 'no-store' })
-    if (!res.ok) throw Error('Replay unavailable')
-    const data: Snapshot = await res.json()
-    if (id !== generation || !active()) return
+    if (link) {
+      // Check the installed dataset at the empty opening boundary before
+      // requesting a linked cutoff. Never open a different dataset implicitly.
+      const opening = await readSnapshot(await fetch('/api/view?at=0', options))
+      if (stale()) return
+      if (!compatible(link, opening)) return chooseDataset(opening)
+    }
+    const args =
+      at === undefined
+        ? ''
+        : '?at=' +
+          Math.round(at) +
+          (observed !== undefined ? '&observed=' + observed : '') +
+          (step ? '&step=' + step : '')
+    const data = await readSnapshot(await fetch('/api/view' + args, options))
+    if (stale()) return
+    if (link && !compatible(link, data)) return chooseDataset(data)
+    if (!restoring && (data.source !== state.source || data.revision !== state.revision))
+      throw Error('Dataset changed')
+    if (link && data.at !== at) throw Error('Linked cutoff unavailable')
+    if (observed !== undefined && (data.at !== at || data.observed === undefined))
+      throw Error('Invalid cutoff')
     // A user can reopen evidence while this request is in flight.
     clearDialog()
-    const old = state?.milestones.length
-    if (at === undefined) timeline.reset(data)
-    if (state && data.at < state.at) {
+    const previous = state
+    const axisChanged = (previous?.observed === undefined) !== (data.observed === undefined)
+    if (restoring || axisChanged) {
+      timeline.reset(data)
+      get('delivery').hidden = data.source !== 'rust-pilot' && data.source !== 'rust-two-epochs'
+      get('layers').querySelector<HTMLInputElement>('[value="Sample markers"]')!.parentElement!.hidden =
+        !data.markers.length
+    }
+    if (
+      !restoring &&
+      (data.at < previous.at || (data.observed ?? data.at) < (previous.observed ?? previous.at))
+    ) {
       search.value = ''
       hideResults()
-      activeResult = -1
-      if (!data.events.some((e) => e.detections.some((d) => d.candid === candid))) candid = ''
       aside.scrollTop = 0
+      if (atlas.active) {
+        atlas.active = false
+        atlas.active = true
+      }
     }
     state = data
-    if (!current() && !sample()) {
+    get('announcer').textContent = state.milestones.at(-1)?.label ?? 'No changes at this time'
+    get('elapsed').textContent = move.skip
+      ? '+' + interval(displayedTime(data) - displayedTime(previous))
+      : ''
+    const valid = link && restoreLink(link)
+    if (!link && !current() && !sample()) {
       selected = state.events[0]?.name ?? ''
       simulated = ''
       expanded = false
     }
-    get('fault').hidden = true
-    if (old !== state.milestones.length)
-      get('announcer').textContent = state.milestones.at(-1)?.label ?? 'No reports at this time'
+    if (!current()?.directions.some((p) => locationId(p) === locator)) locator = ''
+    if (!current()?.detections.some((d) => d.candid === candid)) candid = ''
     timeline.update(data)
     render()
+    if (restoring) {
+      navigationLock(false)
+      if (valid) {
+        timeline.restore(link)
+        sky.restore(link)
+        if (tab === 'map' && open && current()) {
+          const image = link.get('image')
+          if (image || link.has('evidence')) {
+            if (!focusControl(history.state?.returnTo))
+              aside.querySelector<HTMLElement>('.sources [data-act="evidence"]')?.focus()
+          }
+          if (image && /^[012]$/.test(image) && selection().obs) openImage(Number(image))
+          else if (link.has('evidence')) openEvidence()
+        }
+        if (history.state?.searching || (small.matches && search.value)) {
+          get('searchBox').classList.add('show')
+          if (history.state?.searching) showResults()
+        }
+        focusControl(history.state?.focus)
+      } else if (link && tab === 'events') {
+        document.querySelector<HTMLElement>('nav [aria-current]')?.focus()
+      }
+    }
+    // Keep rapid playback below browser history update limits. Pausing
+    // immediately writes the last confirmed frame through Timeline.changed.
+    if (active && !push && performance.now() - savedFrame < 250) return
+    if (active) savedFrame = performance.now()
+    if (link || !restoring) saveView(push)
   } catch {
-    if (id !== generation || !active()) return
+    if (stale()) return
     timeline.pause()
-    if (state) timeline.update(state)
+    if (!restoring) {
+      timeline.update(state)
+      // Retry one request, without the cancelled playback run's liveness check.
+      failedMove = { at, observed, step, skip: move.skip, replace: move.replace }
+    }
     get('fault').hidden = false
   }
 }
 
+function selection() {
+  const original = current()
+  const eligible = original?.directions ?? []
+  const direction =
+    eligible.find((p) => locationId(p) === locator) ?? (eligible.length === 1 ? eligible[0] : undefined)
+  const alternate =
+    direction && (!original?.position || locationId(original.position) !== locationId(direction))
+  const e =
+    alternate && original
+      ? {
+          ...original,
+          point: direction,
+          position:
+            direction.radiusArcsec === null
+              ? null
+              : { ...direction, radiusArcsec: direction.radiusArcsec },
+        }
+      : original
+  return { e, obs: alternate ? undefined : observation() }
+}
 function render(select = false) {
-  const e = current(),
-    m = sample(),
-    obs = observation()
+  const { e, obs } = selection()
+  const m = sample()
   const visible = open && !!(e || m) && tab === 'map'
   aside.hidden = !visible
   aside.classList.toggle('expanded', expanded)
@@ -126,11 +403,12 @@ function render(select = false) {
       ?.setAttribute('aria-pressed', String(saved.includes(selected)))
   }
   sky.update(state, e, m, obs, select)
+  atlas.update(state, e, locator, select)
   renderCatalog()
   if (!results.hidden) showResults()
 }
 
-function setTab(name: string) {
+function switchTab(name: string) {
   tab = name
   document.querySelectorAll<HTMLButtonElement>('nav button').forEach((b) => {
     if (b.dataset.act === name) b.setAttribute('aria-current', 'page')
@@ -139,8 +417,11 @@ function setTab(name: string) {
   const mapActive = name === 'map'
   get('catalog').hidden = mapActive
   get('map').tabIndex = mapActive ? 0 : -1
-  for (const id of ['points', 'tools', 'layers']) get(id).inert = !mapActive
+  for (const id of ['points', 'tools', 'layers', 'atlas']) get(id).inert = !mapActive
+}
+function setTab(name: string) {
   if (name !== 'map') timeline.pause()
+  switchTab(name)
   render()
 }
 function entries(onlySaved = false) {
@@ -166,9 +447,9 @@ function listing(onlySaved = false, autocomplete = false) {
           Boolean,
         ),
       )
-      return `<button data-event="${esc(e.name)}" ${autocomplete ? `id="result-${i}" role="option" aria-selected="${activeResult === i}"` : ''}>
+      return `<button data-event="${esc(e.name)}" ${!autocomplete && selected === e.name ? 'aria-current="true"' : ''} ${autocomplete ? `id="result-${i}" role="option" aria-selected="${activeResult === i}"` : ''}>
   <b>${esc(e.name)}</b> ${esc([...aliases].join(', '))}
-  <small>${esc(e.mission)} · ${esc(e.type)}${e.position ? '' : ' · No position'}</small></button>`
+  <small>${esc(e.mission)} · ${esc(e.type)}${e.position ? '' : ' · ' + esc(e.unmappedReason ?? (e.directions.length ? 'Positions without a preferred circle' : 'No position'))}</small></button>`
     })
     .join('')
 }
@@ -178,7 +459,7 @@ function renderCatalog() {
     el.replaceChildren()
     return
   }
-  const html = `<h2>${tab === 'events' ? 'Events' : 'Saved'}</h2><p>${date(state.at)} · ${clock(state.at)} UTC</p>${listing(tab === 'saved')}
+  const html = `<h2>${tab === 'events' ? 'Events' : 'Saved'}</h2><p>${date(state.at)} · ${clock(state.at)} UTC · ${entries(tab === 'saved').length} events</p>${listing(tab === 'saved')}
  <button class="link" data-act="search">Find an event</button>`
   if (el.innerHTML !== html) el.innerHTML = html
 }
@@ -198,7 +479,9 @@ function showResults() {
   if (activeResult >= 0) search.setAttribute('aria-activedescendant', 'result-' + activeResult)
   else search.removeAttribute('aria-activedescendant')
 }
-function choose(name: string, isSample = false) {
+function choose(name: string, isSample = false, position = '') {
+  if (modal.open) clearDialog()
+  locator = position
   timeline.pause()
   selected = isSample ? '' : name
   simulated = isSample ? name : ''
@@ -211,8 +494,15 @@ function choose(name: string, isSample = false) {
   setTab('map')
   render(true)
   focusMarker()
+  const event = current()
+  if (atlas.active && event && !event.position && !position && event.directions.length > 1)
+    pickPosition(event.directions.map((position) => ({ event, position })))
 }
 function focusMarker() {
+  if (atlas.active) {
+    atlas.focus()
+    return
+  }
   const el = document.querySelector<HTMLElement>('.marker.active')
   ;(el ?? get('map')).focus({ preventScroll: true })
 }
@@ -224,6 +514,7 @@ search.oninput = () => {
   activeResult = -1
   showResults()
   renderCatalog()
+  saveView()
 }
 search.onkeydown = (e) => {
   const list = entries()
@@ -234,7 +525,9 @@ search.onkeydown = (e) => {
   }
   if (e.key === 'Enter' && list.length) {
     e.preventDefault()
+    saveView()
     choose(list[Math.max(0, activeResult)].name)
+    saveView(true)
   }
 }
 
@@ -268,7 +561,12 @@ function dialog(title: string, html: string, kind = '') {
 }
 modal.addEventListener('close', () => {
   if (modal.open) return
-  modal.replaceChildren()
+  const deliberate = !!modal.dataset.kind
+  clearDialog()
+  if (deliberate) saveView()
+  if (navigating) return
+  // Native dismissal can restore focus before this event is dispatched.
+  if (document.activeElement && document.activeElement !== document.body) return
   if (lastFocus?.isConnected) lastFocus.focus({ preventScroll: true })
   else focusMarker()
 })
@@ -285,42 +583,63 @@ modal.addEventListener('click', (e) => {
     modal.close()
 })
 function openEvidence() {
-  const e = current()
-  if (e) dialog(e.name + ' · Evidence', evidence(e, observation()), 'evidence')
+  const { e, obs } = selection()
+  if (e) dialog(e.name + ' · Evidence', evidence(e, obs), 'evidence')
+}
+function openImage(index: number) {
+  const obs = selection().obs
+  if (!obs?.cutouts[index]) return
+  dialog(
+    'Image comparison',
+    comparison(obs, index) +
+      '<p><button class="link" data-act="evidence">View light curve and evidence</button></p>',
+    'image',
+  )
+  modal.querySelector<HTMLElement>('.tabs [aria-pressed=true]')?.focus()
 }
 function openTime() {
-  const str = (at: number) => new Date(at).toISOString().slice(0, 16)
+  const exposure = state.observed !== undefined
+  const str = (at: number) => new Date(at).toISOString().slice(0, exposure ? 23 : 16)
+  const end = exposure ? state.at : state.end
   dialog(
-    'Replay time',
-    `<label class="goto">Date and time · UTC<input id="utc" type="datetime-local" value="${str(state.at)}" min="${str(state.start)}" max="${str(state.end)}"></label>
- <div class="choices"><button data-act="go">Go to time</button><button data-jump="${state.end}">${date(state.end, false)} · ${clock(state.end)} UTC</button></div>
+    exposure ? 'Observation time' : 'Replay time',
+    `<label class="goto">Date and time · UTC<input id="utc" type="datetime-local" step="${exposure ? '0.001' : '60'}" value="${str(displayedTime(state))}" min="${str(state.start)}" max="${str(end)}"></label>
+ <div class="choices"><button data-act="go">Go to time</button><button data-jump="${end}">${date(end, false)} · ${clock(end)} UTC</button></div>
  <h3>Time window</h3><div class="choices"><button data-act="zoomTimeIn">Zoom in</button><button data-act="zoomTimeOut">Zoom out</button><button data-act="reset">Reset demo</button></div>
  <p>Use ← and → on the ruler to move a minute. Hold Shift to step an hour. Use + or − to zoom.</p>`,
   )
 }
+const replayModes = {
+  'rust-ztf': [
+    'Rust replay · Local ZTF previews',
+    'The Rust evidence service pairs each observation with local ZTF images from Fink. Missing or mismatched images stay unavailable.',
+  ],
+  'rust-two-epochs': [
+    'Rust replay · Two epochs',
+    'The Rust evidence service uses frozen records and synthetic test images. Image delivery is independent of the measurement.',
+  ],
+  'rust-pilot': [
+    'Rust replay · Pilot',
+    'The Rust evidence service uses frozen records. This pilot has no verified image pixels.',
+  ],
+} as const
+
 function about() {
   const reports = state.events.flatMap((e) => e.reports)
   const optical = observation()
+  const [source, description] = replayModes[state.source]
   dialog(
-    'Demo replay',
-    `<p>Historical measurements arrive on a simulated schedule. The early optical delivery is a demonstration. It cannot establish when those data became public or who made a discovery first.</p>
- <p>The sky shows directions from Earth, north up and east left. Stars and dust are illustrative. Sample markers are fictional and excluded from the evidence.</p>
+    source,
+    `<p>${description} Delivery times are simulated. Historical availability and discovery priority remain unknown.</p>
+ <p>The sky shows directions from Earth, north up and east left. Stars and dust are illustrative.${state.markers.length ? ' Sample markers are fictional and excluded from the evidence.' : ''}</p>
  <h3>Sources available at this time</h3><div class="choices">${reports.map((r) => external(r.url, 'GCN ' + r.circularId)).join(' ')} ${optical ? external(optical.url, 'ZTF via Fink') : ''}${!reports.length && !optical ? 'No reports yet.' : ''}</div>
  <p>External archives can contain later revisions. The position comparison is geometric. Image pixels have no verified sky registration.</p>
  <div class="choices"><button data-act="time">Go to time</button><button data-act="reset">Reset demo</button></div>`,
   )
 }
 function reset() {
-  timeline.pause()
-  closeMenus()
-  hideResults()
-  search.value = ''
-  selected = simulated = candid = ''
-  expanded = false
-  open = true
-  sky.reset()
-  if (state) setTab('map')
-  void load()
+  history.replaceState(null, '', location.pathname)
+  navigate()
 }
 function closeDetails() {
   if (expanded && small.matches) expanded = false
@@ -335,6 +654,9 @@ const actions: Record<string, () => void> = {
     showResults()
   },
   play: () => timeline.toggle(),
+  skip: () => timeline.change('next', true),
+  knowledge: () => timeline.request({ at: state.at }),
+  exposure: () => timeline.request({ at: state.at, observed: state.observed ?? 'latest' }),
   prev: () => timeline.change('prev'),
   next: () => timeline.change('next'),
   speed: () => popup('speeds'),
@@ -357,11 +679,26 @@ const actions: Record<string, () => void> = {
     timeline.zoom(2)
     modal.close()
   },
-  plus: () => sky.zoom(1 / 1.45),
-  minus: () => sky.zoom(1.45),
+  plus: () => sky.stepZoom(false),
+  minus: () => sky.stepZoom(true),
   recenter: () => sky.recenter(),
   whole: () => sky.overview(),
+  atlas: showAtlas,
+  atlasIn: () => atlas.zoom(2),
+  atlasOut: () => atlas.zoom(0.5),
+  atlasReset: () => atlas.reset(),
+  returnSky: () => {
+    leaveAtlas()
+    render(true)
+    focusMarker()
+  },
+  fitComparison: () => {
+    get<HTMLDetailsElement>('fieldControls').open = false
+    sky.fitField(true)
+    get('map').focus()
+  },
   field: () => {
+    if (atlas.active) leaveAtlas(true)
     expanded = false
     render()
     sky.field()
@@ -390,6 +727,12 @@ document.addEventListener('click', (e) => {
   const target = e.target as Element
   const el = target.closest<HTMLElement>('button,[data-point]')
   const d = el?.dataset
+  if (d?.act === 'retry') {
+    if (navigating) navigate()
+    else if (failedMove) timeline.request(failedMove)
+    return
+  }
+  if ((!state || navigating) && d?.act !== 'reset') return
   if (!target.closest('#searchBox') && d?.act !== 'search') hideResults()
   if (!target.closest('.menu') && !['layers', 'settings', 'speed'].includes(d?.act ?? '')) closeMenus()
   if (!d) return
@@ -398,33 +741,39 @@ document.addEventListener('click', (e) => {
     return
   }
   if (d.act === 'about' || d.act === 'time') closeMenus()
-  if (!state) return
+  const deliberate =
+    !!(d.event || d.sample || d.image !== undefined || d.point) ||
+    ['map', 'events', 'saved', 'atlas', 'returnSky', 'field', 'whole', 'evidence'].includes(d.act ?? '')
+  if (deliberate) saveView(false, focusToken(el))
   if (d.act) actions[d.act]?.()
-  if (d.event) choose(d.event)
+  if (d.event) choose(d.event, false, d.locator)
   if (d.sample) choose(d.sample, true)
-  if (d.jump) timeline.jump(Number(d.jump))
+  if (d.jump) {
+    if (target.closest('article')) timeline.request({ at: Number(d.jump) })
+    else timeline.jump(Number(d.jump))
+  }
   if (d.speed) {
     timeline.setSpeed(Number(d.speed))
     closeMenus()
     menuTrigger('speeds')?.focus()
   }
-  if (d.image !== undefined && observation()) {
-    dialog(
-      'Image comparison',
-      comparison(observation()!, Number(d.image)) +
-        '<p><button class="link" data-act="evidence">View light curve and evidence</button></p>',
-      'image',
-    )
-    modal.querySelector<HTMLElement>('.tabs [aria-pressed=true]')?.focus()
-  }
+  if (d.image !== undefined) openImage(Number(d.image))
   if (d.point) {
     const top = modal.scrollTop
     candid = d.point
     render()
+    // Changing the observation replaces both Evidence triggers in the details panel.
+    if (lastFocus?.dataset.act === 'evidence') {
+      const section = lastFocus.closest('dt') ? 'dt' : '.sources'
+      lastFocus = aside.querySelector(`${section} [data-act="evidence"]`)
+    }
     openEvidence()
     modal.querySelector<HTMLElement>('.choices [aria-pressed=true]')?.focus({ preventScroll: true })
     modal.scrollTop = top
   }
+  if (deliberate) saveView(true)
+  else if (['sheet', 'close', 'plus', 'minus', 'recenter', 'fitComparison'].includes(d.act ?? ''))
+    saveView()
   if (target.closest('#settings') && d.act) closeMenus()
 })
 document.addEventListener('keydown', (e) => {
@@ -434,7 +783,7 @@ document.addEventListener('keydown', (e) => {
     target.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     return
   }
-  if (modal.open || !state) return
+  if (modal.open || !state || navigating) return
   if (e.key === 'Escape') {
     if (!results.hidden) {
       hideResults()
@@ -449,16 +798,26 @@ document.addEventListener('keydown', (e) => {
       menuTrigger(menu)?.focus()
       return
     }
+    const field = get<HTMLDetailsElement>('fieldControls')
+    if (field.open) {
+      field.open = false
+      field.querySelector('summary')?.focus()
+      return
+    }
     if (tab !== 'map') {
       setTab('map')
       focusMarker()
+      saveView()
       return
     }
     closeDetails()
+    saveView()
   }
-  if (e.code === 'Space' && !target.closest('input,button,select,a,textarea,[role=slider]')) {
+  if (e.code === 'Space' && !target.closest('input,button,select,a,textarea,summary,[role=slider]')) {
     e.preventDefault()
     timeline.toggle()
   }
 })
-void load()
+get('skipGaps').onchange = () => timeline.pause()
+window.addEventListener('popstate', navigate)
+navigate()

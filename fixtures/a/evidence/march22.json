@@ -1,0 +1,17 @@
+{
+  "objectId": "ZTF26aaonmha",
+  "completeBinUtc": "2026-03-22T07:35:25Z",
+  "rows": [
+    {
+      "i:objectId": "ZTF26aaonmha",
+      "i:candid": 3367316265315015017,
+      "i:jd": 2461121.8162615998,
+      "i:ra": 149.9287041,
+      "i:dec": 0.4184451,
+      "i:fid": 1,
+      "i:magpsf": 19.699455,
+      "i:sigmapsf": 0.175448,
+      "assumedUtc": "2026-03-22T07:35:25.002222720Z"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { rad } from '../core/angles'
-import type { Direction } from '../core/view'
+import type { Direction, SkyVector } from '../core/view'
 
 export type Camera = Direction & { fov: number }
 export interface Pixel {
@@ -11,22 +11,25 @@ export const wrap = (angle: number) => ((angle % 360) + 360) % 360
 
 // Earth-facing tangent plane. The front hemisphere has positive depth.
 export function plane(view: Camera, w: number, h: number) {
-  const a = view.raDeg * rad,
+  const pole = Math.abs(view.decDeg) === 90
+  const ra = pole ? 0 : view.raDeg
+  const a = ra * rad,
     b = view.decDeg * rad
   const ca = Math.cos(a),
     sa = Math.sin(a),
-    cb = Math.cos(b),
+    cb = pole ? 0 : Math.cos(b),
     sb = Math.sin(b)
   const scale = w / 2 / Math.tan((view.fov * rad) / 2)
   function project({ raDeg, decDeg }: Direction) {
     const d = raDeg * rad - a,
       t = decDeg * rad
-    const p = Math.cos(t) * Math.cos(d),
+    const cosine = Math.abs(decDeg) === 90 ? 0 : Math.cos(t)
+    const p = cosine * Math.cos(d),
       q = Math.sin(t)
     const depth = cb * p + sb * q
     if (depth <= 0) return null
     return {
-      x: w / 2 - (Math.cos(t) * Math.sin(d) * scale) / depth,
+      x: w / 2 - (cosine * Math.sin(d) * scale) / depth,
       y: h / 2 - ((cb * q - sb * p) * scale) / depth,
     }
   }
@@ -35,11 +38,16 @@ export function plane(view: Camera, w: number, h: number) {
       north = (h / 2 - y) / scale
     const u = cb - north * sb
     return {
-      raDeg: wrap(view.raDeg + Math.atan2(east, u) / rad),
+      raDeg: u === 0 && east === 0 ? 0 : wrap(ra + Math.atan2(east, u) / rad),
       decDeg: Math.atan2(sb + north * cb, Math.hypot(u, east)) / rad,
     }
   }
-  return { project, inverse, scale, ca, sa, cb, sb, w, h }
+  // Keep the denominator for clipping and rational Bézier subdivision.
+  function homogeneous([x, y, z]: SkyVector): SkyVector {
+    const forward = ca * x + sa * y
+    return [scale * (sa * x - ca * y), scale * (sb * forward - cb * z), cb * forward + sb * z]
+  }
+  return { project, inverse, homogeneous, scale, ca, sa, cb, sb, w, h }
 }
 export type Plane = ReturnType<typeof plane>
 

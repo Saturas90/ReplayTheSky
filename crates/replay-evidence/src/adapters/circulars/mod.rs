@@ -1,0 +1,174 @@
+//! Offline GCN Circulars. A file has no requested identity. An explicit
+//! number is checked against the very same decoder before publication.
+mod decode;
+mod grammar;
+
+use crate::app::{
+    Claim, Document, Extraction, Input, Pipeline, Profile, Rejection, Result, Run, Status,
+    StoreError,
+};
+use crate::core::{
+    Delivery, UtcTime,
+    reports::{Cases, Reading, Report, discrepancies},
+};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub struct Circulars;
+
+// This reserved request scope cannot coincide with a decimal document number.
+pub(crate) const LOCAL_FILE: &str = "local-file";
+pub(crate) const MAX_ID: usize = 128;
+
+pub struct ImportResult {
+    pub receipt: String,
+    pub status: Status,
+    pub number: Option<String>,
+    pub revision: Option<String>,
+}
+
+#[derive(Default)]
+struct Publication {
+    number: String,
+    version: Option<String>,
+    created: Option<UtcTime>,
+    edited: Option<UtcTime>,
+    format: Option<String>,
+    subject: Option<String>,
+    body: Option<String>,
+    group: Option<String>,
+    gaps: Vec<String>,
+    claims: Vec<Reading>,
+}
+
+impl Pipeline for Circulars {
+    const MAX_RECEIPTS: usize = 4096;
+    const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+    const PROFILE: Profile = Profile {
+        extractor: "gcn-text-1",
+        rule: "report-only-1",
+        parameters: r#"{"namespace":"GCN/Circular","network":false}"#,
+        mode: "strict-received",
+    };
+
+    fn extract(&self, delivery: &Delivery<'_>) -> std::result::Result<Extraction, Rejection> {
+        let report = decode::decode(delivery)?;
+        // Canonical source fields only. Layout, mutable group hints and other
+        // per-delivery enrichments never cause a new publication variant.
+        let payload = serde_json::to_vec(&(
+            &report.number,
+            &report.version,
+            report.created,
+            report.edited,
+            &report.format,
+            &report.subject,
+            &report.body,
+        ))
+        .map_err(|_| Rejection::InvalidEvidence)?;
+        let mut claims = Vec::with_capacity(report.claims.len());
+        for reading in report.claims {
+            let span = &reading.passage;
+            let detail = serde_json::to_value(&reading).map_err(|_| Rejection::InvalidEvidence)?;
+            claims.push(Claim {
+                pointer: format!("/{}#bytes={}-{}", span.field, span.start, span.end),
+                interpretation: reading.kind.into(),
+                event: if reading.kind == "event" {
+                    reading.target
+                } else {
+                    None
+                },
+                detail,
+            });
+        }
+        Ok(Extraction {
+            document: Some(Document {
+                number: report.number,
+                version: report.version,
+                edited_at: report.edited,
+                published_at: report.created,
+                payload,
+                claims,
+            }),
+            context: Some(json!({"groupHint": report.group, "gaps": report.gaps})),
+            observations: vec![],
+        })
+    }
+
+    fn evaluate(&self, inputs: &[Input], cutoff: UtcTime) -> Result<Run> {
+        Ok(Run {
+            evaluation: serde_json::to_value(replay(inputs, cutoff)?)?,
+            candidates: vec![],
+        })
+    }
+}
+
+/// The repository supplies the pinned, chronological receipt prefix. Re-read
+/// verified inputs with the pinned extractor to return exact source passages.
+/// Charge even repetitions against the input budget, and each eligible
+/// publication against the bounded serialized view before retaining it.
+pub(crate) fn replay(inputs: &[Input], cutoff: UtcTime) -> Result<Cases> {
+    let mut versions = BTreeSet::new();
+    let mut reports = vec![];
+    let mut source_budget = Circulars::MAX_INPUT_BYTES;
+    let mut output_budget = 8 * 1024 * 1024_usize;
+    // A caller can supply a larger pinned membership than this prefix.
+    // Rebuild conflicts from eligible payloads using the store's M2 scope.
+    let eligible = inputs.iter().filter(|i| i.received_at <= cutoff);
+    let mut variants = BTreeMap::<_, BTreeSet<_>>::new();
+    for (index, input) in eligible.clone().enumerate() {
+        source_budget = source_budget
+            .checked_sub(input.bytes.len())
+            .ok_or(StoreError::EvaluationTooLarge)?;
+        if index >= Circulars::MAX_RECEIPTS {
+            return Err(StoreError::EvaluationTooLarge);
+        }
+        let doc = input.document.as_ref().ok_or(StoreError::InvalidRecord)?;
+        variants
+            .entry(identity(doc))
+            .or_default()
+            .insert(&doc.payload_sha256);
+    }
+    for input in eligible {
+        let doc = input.document.as_ref().ok_or(StoreError::InvalidRecord)?;
+        if !versions.insert((&doc.number, &doc.payload_sha256)) {
+            continue;
+        }
+        let source = decode::decode(&input.delivery()).map_err(|_| StoreError::InvalidRecord)?;
+        let report = Report {
+            number: source.number,
+            version: source.version,
+            created_on: source.created,
+            edited_on: source.edited,
+            received_at: input.received_at,
+            sha256: input.sha256.clone(),
+            payload_sha256: doc.payload_sha256.clone(),
+            has_alternatives: variants[&identity(doc)].len() > 1,
+            subject: source.subject,
+            group_hint: source.group,
+            gaps: source.gaps,
+            claims: source.claims,
+        };
+        // Account for a prefix changing true back to the longer false spelling.
+        let size = serde_json::to_vec(&report)?.len() + usize::from(report.has_alternatives);
+        output_budget = output_budget
+            .checked_sub(size)
+            .ok_or(StoreError::EvaluationTooLarge)?;
+        reports.push(report);
+    }
+    Ok(Cases {
+        mode: Circulars::PROFILE.mode,
+        extractor: Circulars::PROFILE.extractor,
+        cutoff,
+        trigger_discrepancies: discrepancies(&reports),
+        reports,
+    })
+}
+
+fn identity(doc: &crate::app::DocumentVersion) -> (&str, Option<&str>, Option<UtcTime>) {
+    let edited = if doc.token.is_none() {
+        doc.edited_at
+    } else {
+        None
+    };
+    (&doc.number, doc.token.as_deref(), edited)
+}

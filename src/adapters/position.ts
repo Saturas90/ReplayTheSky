@@ -2,8 +2,8 @@ import { lstatSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { LosslessNumber } from 'lossless-json'
 import { z } from 'zod'
-import { normalizePosition, type PositionResult } from '../core/position'
-import { decodeJson } from './json'
+import { normalizePosition, type PositionResult } from '../core/position.ts'
+import { decodeJson } from './json.ts'
 
 const decimal = z.instanceof(LosslessNumber, { error: 'Expected a JSON number' })
 const label = z.string().min(1)

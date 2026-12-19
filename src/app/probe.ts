@@ -1,5 +1,5 @@
-import { decodePosition } from '../adapters/position'
-import { decidePosition } from '../core/position'
+import { decodePosition } from '../adapters/position.ts'
+import { decidePosition } from '../core/position.ts'
 
 const position = decodePosition(process.argv[2] ?? '')
 if (position.ok) {

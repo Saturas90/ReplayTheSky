@@ -34,31 +34,31 @@ Replace the placeholder with explicit paths from the unit. ESLint and TypeScript
 
 ## 2. Shared lossless decoding [K]
 
-**Purpose.** Preserve data integrity at the common JSON boundary and retain demo ID behavior.
+**Purpose.** Preserve data integrity at the common JSON boundary. The historical ID behavior was also retained.
 
-**Paths.** Change `src/adapters/files.ts`, `tests/core/adapter.test.ts`. Add `src/adapters/json.ts` for reusable UTF-8 and duplicate-checked lossless decoding.
+**Paths.** Change `tests/core/adapter.test.ts` and add `src/adapters/json.ts` for reusable UTF-8 and duplicate-checked lossless decoding.
 
-**Anchors.** `src/adapters/files.ts:18` `readData`, `src/adapters/demo.ts:127` `loadDemo` and its calls at `:130` and `:132`, `src/adapters/demo.ts:12` ID schema, and `tests/core/adapter.test.ts:86` ID test. The new decoder is planned and has no current caller.
+**Anchors.** Revision `ea6debf` records the historical decoder callers and ID test.
 
-**Behavior.** Extract decoding without changing demo file restrictions, numeric projection or string preservation for `candid` and `circularId`. Reject duplicate members even if equal, malformed JSON and invalid UTF-8. Preserve numeric tokens for the future probe. Test distinct large IDs at the observable demo boundary and duplicate and decode failures. Critical because a shared decoder can silently corrupt identifiers or input data.
+**Behavior.** The extraction preserved the historical input restrictions, numeric projection and ID text for `candid` and `circularId`. Reject duplicate members even if equal, malformed JSON and invalid UTF-8. Preserve numeric tokens for the future probe. The historical boundary tests covered distinct large IDs. Test duplicate and decode failures. Critical because a shared decoder can silently corrupt identifiers or input data.
 
 **Targeted check.** `npm test -- tests/core/adapter.test.ts`.
 
-**Review focus.** Duplicate keys, escaped strings, arrays, lossless number handling, demo callers and unchanged ID semantics. Apply common gates.
+**Review focus.** Duplicate keys, escaped strings, arrays, lossless number handling, historical input and ID semantics. Apply common gates.
 
 ## 3. Geometry controls [K]
 
 **Purpose.** Correct the exact pole invariant and establish spherical controls for later comparisons.
 
-**Paths.** Change `src/core/angles.ts`, `tests/core/geometry.test.ts`, and `tests/core/adapter.test.ts` for snapshot boundary behavior.
+**Paths.** Change `src/core/angles.ts`, `tests/core/geometry.test.ts` and `tests/core/adapter.test.ts`. The historical snapshot boundary tests are now in Rust.
 
-**Anchors.** `src/core/angles.ts:6` `separation`, `src/core/snapshot.ts:86` separation caller and `:91` inclusive `inside` result, `src/core/view.ts:1` `Direction`, `tests/core/geometry.test.ts:7` controls.
+**Anchors.** Geometry, the snapshot caller and its inclusive containment result are recorded in historical revision `ea6debf`.
 
-**Behavior.** Preserve the vector separation and arcsecond output. Make exact poles independent of RA. Extend existing A, B3 and C05 controls and test both poles directly, antipodes, near coincidences, symmetry and range using generated cases. Extend the snapshot test with generated radius boundaries at the existing `inside` result, including exactly at and just outside the radius using full precision. Do not use oracle tolerance as a radius allowance. Record fast-check failing seeds. Establish the observed old same-pole residual and fixed result. Critical because incorrect geometry changes scientific eligibility.
+**Behavior.** Preserve the vector separation and arcsecond output. Make exact poles independent of RA. Extend existing A, B3 and C05 controls and test both poles directly, antipodes, near coincidences, symmetry and range using generated cases. The historical snapshot tests covered generated boundaries exactly at and just outside the radius using full precision. Do not use oracle tolerance as a radius allowance. Record fast-check failing seeds. Establish the observed old same-pole residual and fixed result. Critical because incorrect geometry changes scientific eligibility.
 
 **Targeted check.** `npm test -- tests/core/geometry.test.ts tests/core/adapter.test.ts`.
 
-**Review focus.** Pole and seam behavior, numerical precision, shared snapshot caller, independent expected values and meaningful generated controls. Apply common gates.
+**Review focus.** Pole and seam behavior, numerical precision, historical containment boundary, independent expected values and meaningful generated controls. Apply common gates.
 
 ## 4. Normalization and decision [K]
 
@@ -78,7 +78,7 @@ Replace the placeholder with explicit paths from the unit. ESLint and TypeScript
 
 **Purpose.** Exercise the actual file-to-decision path with no network or hidden optical input.
 
-**Paths.** Add `src/app/probe.ts`, `fixtures/a/position.json`, `tests/core/probe.test.ts` and `tests/core/probe-network-guard.cjs`. Change `package.json` to add the tsx probe script. Change `package-lock.json` only if package metadata needs synchronization.
+**Paths.** Add `src/app/probe.ts`, `fixtures/a/position.json`, `tests/core/probe.test.ts` and `tests/core/probe-network-guard.cjs`. Change `package.json` to add the probe script. Change `package-lock.json` only if package metadata needs synchronization.
 
 **Anchors.** `docs/acceptance.md:9` commands and `:31` normalized A1, approved architecture's boundary and verification sections. `docs/acceptance.md:56` A6, `docs/issues/ISSUE-0001/architecture.md:7` dependency path and `:35` verification. Planned `src/app/probe.ts` calls `decodePosition` from `src/adapters/position.ts` and calls `decidePosition` from `src/core/position.ts` only after successful validation.
 
@@ -114,9 +114,9 @@ Base `f46a9fb`. Converting both `0.33333333333333333` and `0.33333333333333334` 
 
 ### [x] 5. Offline CLI and acceptance
 
-Base `b1f422a`. The probe script was initially absent. The first isolated test run counted a local tsx pipe as an external attempt. The guard now denies this pipe separately. Independent review identified U5-01. The existing A1 case now also checks the entire allowed input including the radius. `npm test -- tests/core/probe.test.ts` passed seven cases after the correction. Prettier on the changed test, `npx eslint . --max-warnings 0` and `npx tsc --noEmit` passed.
+Base `b1f422a`. The probe script was initially absent. The first isolated test run counted a local tsx pipe as an external attempt. At acceptance (`c5ea619`), the guard denied the loader's IPC pipe separately. Independent review identified U5-01. The existing A1 case now also checks the entire allowed input including the radius. `npm test -- tests/core/probe.test.ts` passed seven cases after the correction. Prettier on the changed test, `npx eslint . --max-warnings 0` and `npx tsc --noEmit` passed.
 
-The isolated test stages the executable TypeScript modules, required packages and A1 fixture outside the checkout. Node file permissions restrict reads. The preloaded guard records connection and DNS attempts before throwing. Both negative controls caught the error and still triggered the marker. These checks cover the instrumented Node APIs. Worker and child process permissions remain enabled for the toolchain. This is not a system-wide network sandbox.
+The isolated test stages the executable TypeScript modules, required packages and A1 fixture outside the checkout. Node file permissions restrict reads. The preloaded guard records connection and DNS attempts before throwing. Both negative controls caught the error and still triggered the marker. These checks cover the instrumented Node APIs. At the time, worker and child process permissions remained enabled for the toolchain. The current isolated test requires neither permission. This is not a system-wide network sandbox.
 
 Final checks used Node 26.5.0 and npm 11.17.0 on the versioned project plus the CLI changes, excluding unrelated drafts.
 

@@ -1,0 +1,226 @@
+#atlasButton {
+  position: absolute;
+  top: 26px;
+  right: 4%;
+  min-height: 44px;
+  padding: 0 15px;
+  font-weight: 550;
+  border-radius: 9px;
+  background: #101725e6;
+  border: 1px solid #586780;
+}
+#map.allSky > :is(#sky, #points, #tools, #layers, #mapKey) {
+  display: none;
+}
+#atlas {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(180deg, #0f1729, #090e1b 55%, #0c1220);
+  padding: 16px 5%;
+  cursor: auto;
+  touch-action: pan-y;
+  overflow: auto;
+  gap: 8px;
+  font-size: 14px;
+}
+.atlasBar,
+#atlasZoom,
+.atlasStatus,
+.atlasControls,
+#atlasFilters,
+.atlasControls label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.atlasBar button,
+.atlasControls label {
+  border-radius: 8px;
+  min-height: 44px;
+  padding: 0 12px;
+  color: var(--text);
+  border: 1px solid var(--rule);
+  background: #131d2e;
+}
+.atlasBar button:hover,
+.atlasControls label:has(:checked) {
+  border-color: var(--mint);
+  color: var(--mint);
+}
+#atlasZoom {
+  margin-left: auto;
+}
+#atlasZoom button {
+  width: 44px;
+  padding: 0;
+}
+.atlasStatus {
+  justify-content: space-between;
+  color: var(--soft);
+  min-height: 28px;
+  flex-wrap: wrap;
+}
+.atlasStatus b,
+.atlasLegend b {
+  color: var(--mint);
+  font-weight: 550;
+}
+.atlasFrame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  flex: 1;
+  min-height: 228px;
+}
+#atlasPlot {
+  position: relative;
+  margin: 27px 22px 24px 44px;
+  min-width: 0;
+  aspect-ratio: 2;
+  max-height: calc(100% - 51px);
+  min-height: 188px;
+  width: calc(100% - 66px);
+  background: radial-gradient(ellipse at center, #141e32, #0b1222);
+  border: 1px solid #4b5c77;
+  cursor: grab;
+  touch-action: none;
+}
+#atlasPlot:active {
+  cursor: grabbing;
+}
+#atlasGrid,
+#atlasSymbols {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+#atlasGrid path {
+  stroke: #31425c;
+  stroke-width: 1;
+}
+#atlasGrid path.equator {
+  stroke: #63768f;
+  stroke-dasharray: 4 4;
+}
+#atlasGrid text {
+  fill: #b8c5db;
+  font-size: 12px;
+}
+#atlasSymbols {
+  pointer-events: none;
+}
+.skyHit {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+  color: var(--gold);
+  pointer-events: auto;
+  border-radius: 50%;
+}
+.skyHit svg {
+  fill: #152234;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.skyHit[aria-pressed='true'] {
+  color: var(--mint);
+  background: #7ef9ce14;
+  box-shadow: 0 0 0 1px #7ef9ce66;
+}
+.skyHit strong {
+  background: #24283e;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  width: 32px;
+  line-height: 28px;
+}
+.skyName {
+  position: absolute;
+  top: 44px;
+  left: 50%;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: #0a101df5;
+  font-weight: 600;
+  max-width: 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.skyName.above {
+  top: auto;
+  bottom: 44px;
+}
+.atlasLegend,
+#atlas > p,
+.atlasControls > span {
+  color: var(--soft);
+  font-size: 13px;
+  margin: 0;
+}
+.atlasControls {
+  margin-top: 5px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+.atlasControls label {
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+#atlasFilters {
+  flex-wrap: wrap;
+}
+.atlasControls input {
+  accent-color: var(--mint);
+  height: 16px;
+  width: 16px;
+}
+#catalog [aria-current='true'] {
+  border-color: var(--mint);
+}
+@media (max-width: 720px) {
+  #atlasButton {
+    right: 14px;
+    top: 24px;
+    padding: 0 11px;
+  }
+  #atlas {
+    padding: 10px 12px;
+    font-size: 13px;
+    gap: 6px;
+  }
+  .atlasBar button {
+    padding: 0 10px;
+  }
+  #atlasGrid text {
+    font-size: 10px;
+  }
+  .atlasControls label {
+    padding: 0 8px;
+  }
+  .atlasStatus {
+    font-size: 12px;
+  }
+  #atlasPlot {
+    margin-left: 36px;
+    width: calc(100% - 58px);
+  }
+  #atlas > p,
+  .atlasLegend,
+  .atlasControls > span {
+    font-size: 12px;
+  }
+}
+@media (min-width: 1001px) and (max-width: 1220px) {
+  #atlasGrid text {
+    font-size: 11px;
+  }
+}

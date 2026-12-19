@@ -1,6 +1,7 @@
-import { test as base, expect, type Page } from '@playwright/test'
+import { test as base, expect, type Page, type Route } from '@playwright/test'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
+import type { Snapshot } from '../../src/core/view'
 
 const first = '3367316265315015017',
   last = '3371321755315015006'
@@ -9,7 +10,8 @@ const hasImages = existsSync(
 )
 const test = base.extend<{ isolateNetwork: void }>({
   isolateNetwork: [
-    async ({ page }, use) => {
+    async ({ page, baseURL }, use) => {
+      const origin = new URL(baseURL!).origin
       const errors: string[] = []
       page.on('pageerror', (err) => errors.push(err.message))
       page.on('console', (msg) => {
@@ -17,7 +19,7 @@ const test = base.extend<{ isolateNetwork: void }>({
       })
       await page.route('**/*', (r) => {
         const url = new URL(r.request().url())
-        if (url.origin === 'http://127.0.0.1:4174') return r.continue()
+        if (url.origin === origin) return r.continue()
         errors.push('External request ' + url.hostname)
         return r.abort()
       })
@@ -32,6 +34,7 @@ const button = (page: Page, name: string) => page.getByRole('button', { name, ex
 async function start(page: Page) {
   await page.goto('/')
   await expect(page.locator('#clock')).toHaveText('08:01 UTC')
+  await expect(page.locator('#demo')).toHaveText('Rust replay')
   await page.evaluate(() => document.fonts.ready)
 }
 async function jump(page: Page, iso: string) {
@@ -40,18 +43,66 @@ async function jump(page: Page, iso: string) {
   await button(page, 'Go to time').click()
   await expect(page.getByRole('slider')).toHaveAttribute('aria-valuenow', String(Date.parse(iso + 'Z')))
 }
-async function images(page: Page, candid: string) {
-  const imgs = page.locator('aside .strip img')
+async function images(page: Page, candid: string, enlargedDifference = false) {
+  const imgs = page.locator(enlargedDifference ? 'dialog .enlarged img' : 'aside .strip img')
   if (!hasImages) {
     await expect(page.locator('aside .missing')).toHaveCount(3)
     return
   }
-  await expect(imgs).toHaveCount(3)
-  for (const [i, kind] of ['Template', 'Science', 'Difference'].entries()) {
-    await expect(imgs.nth(i)).toHaveAttribute('src', new RegExp('/' + candid + '_' + kind + '.png'))
+  const kinds = enlargedDifference ? ['Difference'] : ['Template', 'Science', 'Difference']
+  await expect(imgs).toHaveCount(kinds.length)
+  // Rust embeds the cutouts in the snapshot. Match the displayed bytes to the
+  // requested exposure at the current cutoff without printing private images.
+  const at = await page.locator('#track').getAttribute('aria-valuenow')
+  const response = await page.request.get('/api/view?at=' + at, { maxRedirects: 0 })
+  const view: Snapshot = await response.json()
+  expect(view.source).toBe('rust-ztf')
+  const point = view.events[0].detections.find((d) => d.candid === candid)
+  for (const [i, kind] of kinds.entries()) {
+    const expected = point?.cutouts.find((slot) => slot.kind === kind)?.src
+    expect(expected?.startsWith('data:image/png;base64,')).toBe(true)
+    expect((await imgs.nth(i).getAttribute('src')) === expected).toBe(true)
     await expect(imgs.nth(i)).toHaveJSProperty('naturalWidth', 63)
   }
 }
+
+test('a response without a dataset cannot open an unversioned replay', async ({ page }) => {
+  await page.route(
+    '/api/view',
+    async (route) => {
+      const response = await route.fetch({ maxRedirects: 0 })
+      const data: Partial<Snapshot> = await response.json()
+      delete data.source
+      delete data.revision
+      await route.fulfill({ response, json: data })
+    },
+    { times: 1 },
+  )
+  await page.goto('/')
+  await expect(page.getByRole('alert')).toBeVisible()
+  await expect(page.locator('#clock')).toBeEmpty()
+  await expect(page.locator('body')).not.toContainText('ZTF26aaonmha')
+  await button(page, 'Retry').click()
+  await expect(page.locator('#clock')).toHaveText('08:01 UTC')
+  await expect(page.locator('#demo')).toHaveText('Rust replay')
+})
+
+test('a preview path never triggers a separate image request', async ({ page }) => {
+  const requests: string[] = []
+  page.on('request', (r) => {
+    if (r.resourceType() === 'image') requests.push(new URL(r.url()).pathname)
+  })
+  await page.route('/api/view', async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 })
+    const view: Snapshot = await response.json()
+    view.events[0].detections[0].cutouts[0].src = '/preview.png'
+    await route.fulfill({ response, json: view })
+  })
+  await start(page)
+  await button(page, 'Open Reference').click()
+  await expect(page.locator('dialog .enlarged')).toHaveText('Image unavailable')
+  expect(requests).toEqual([])
+})
 
 test('rewind removes optical evidence and a pointer seek restores it exactly once', async ({ page }) => {
   await start(page)
@@ -65,7 +116,7 @@ test('rewind removes optical evidence and a pointer seek restores it exactly onc
   await expect(page.locator('#clock')).toHaveText('07:59 UTC')
   await expect(page.locator('body')).not.toContainText('ZTF26aaonmha')
   await expect(
-    page.locator('[src*="cutouts"],[href*="fink"],[aria-label*="Optical candidate"]'),
+    page.locator('img,[src*="cutouts"],[href*="fink"],[aria-label*="Optical candidate"]'),
   ).toHaveCount(0)
   expect(await sky.boundingBox()).toEqual(before)
   await page.getByRole('combobox').fill('ZTF26')
@@ -93,7 +144,7 @@ test('zoom, failed seeks and dialogs stay on the last confirmed snapshot', async
   const ruler = page.getByRole('slider')
   const at = await ruler.getAttribute('aria-valuenow')
   const earlier = Date.parse('2026-03-22T07:59Z')
-  const url = '**/api/view?at=' + earlier
+  const url = '/api/view?at=' + earlier
   for (const fail of [true, false]) {
     let release!: () => void
     const hold = new Promise<void>((resolve) => {
@@ -132,7 +183,7 @@ test('zoom, failed seeks and dialogs stay on the last confirmed snapshot', async
   await expect(page.locator('#clock')).toHaveText('07:59 UTC')
   await expect(page.locator('dialog')).toBeEmpty()
   await expect(page.locator('body')).not.toContainText('ZTF26aaonmha')
-  await expect(page.locator('[src*="cutouts"]')).toHaveCount(0)
+  await expect(page.locator('img,[src*="cutouts"]')).toHaveCount(0)
 })
 test('cutoffs, control points, report and older observation remain distinct', async ({ page }) => {
   await start(page)
@@ -161,11 +212,7 @@ test('cutoffs, control points, report and older observation remain distinct', as
   await page.locator('dialog').getByRole('button', { name: 'Open Science' }).click()
   await expect(page.locator('dialog')).toContainText(first)
   await button(page, 'Difference').click()
-  if (hasImages)
-    await expect(page.locator('dialog .enlarged img')).toHaveAttribute(
-      'src',
-      new RegExp(first + '_Difference'),
-    )
+  if (hasImages) await images(page, first, true)
   await page.keyboard.press('Escape')
   await images(page, first)
   await jump(page, '2026-03-22T07:59')
@@ -229,8 +276,8 @@ test('map, catalogue, saved event, keyboard search, field and reset', async ({ p
   await expect(page.locator('#clock')).toHaveText('08:01 UTC')
 })
 test('a wide initial field keeps east left and north up', async ({ page }) => {
-  await page.route('**/api/view', async (route) => {
-    const response = await route.fetch()
+  await page.route('/api/view', async (route) => {
+    const response = await route.fetch({ maxRedirects: 0 })
     await route.fulfill({ json: { ...(await response.json()), fov: 270 } })
   })
   await start(page)
@@ -270,7 +317,7 @@ test('play waits for the seek and a paused frame cannot replace open evidence', 
   await start(page)
   await page.clock.pauseAt(new Date('2031-02-03T19:24:00Z'))
   const delay = async (time: string) => {
-    const url = '**/api/view?at=' + Date.parse('2026-03-22T' + time + 'Z')
+    const url = '/api/view?at=' + Date.parse('2026-03-22T' + time + 'Z')
     let release!: () => void
     const hold = new Promise<void>((done) => {
       release = done
@@ -312,20 +359,22 @@ test('play waits for the seek and a paused frame cannot replace open evidence', 
 })
 test('a late image response cannot restore an earlier selection', async ({ page }) => {
   test.skip(!hasImages, 'Requires the private local image package')
-  let deliver!: () => void
-  const gate = new Promise<void>((resolve) => {
-    deliver = resolve
+  const target = '/api/view?at=' + Date.parse('2026-03-26T08:00Z')
+  let intercept!: (route: Route) => void
+  const pending = new Promise<Route>((resolve) => {
+    intercept = resolve
   })
-  const pending = page.waitForRequest((req) => req.url().includes('_Science.png?at='))
-  await page.route('**/api/cutouts/*Science.png*', async (r) => {
-    const response = await r.fetch()
-    await gate
-    await r.fulfill({ response })
-  })
-  await page.goto('/', { waitUntil: 'domcontentloaded' })
-  await pending
+  await page.route(target, intercept, { times: 1 })
+  await start(page)
+  await page.getByRole('slider').press('End')
+  const route = await pending
+  const response = await route.fetch({ maxRedirects: 0 })
+  expect(response.ok()).toBe(true)
+  const view: Snapshot = await response.json()
+  const observation = view.events[0].detections.find((d) => d.candid === last)
+  expect(observation?.cutouts.some((c) => c.src?.startsWith('data:image/png;base64,'))).toBe(true)
   await jump(page, '2026-03-22T07:59')
-  deliver()
+  await route.fulfill({ response })
   await page.waitForLoadState('networkidle')
   await expect(page.locator('img')).toHaveCount(0)
   await expect(page.locator('aside')).not.toContainText('ZTF')

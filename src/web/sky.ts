@@ -81,8 +81,9 @@ export function illustrativeSky() {
   const dust = makeDust(),
     stars = catalog(),
     scratch = document.createElement('canvas')
-  const brush = scratch.getContext('2d')!
+  const brush = scratch.getContext('2d')
   return function drawSky(ctx: CanvasRenderingContext2D, p: Plane, fast: boolean) {
+    if (!brush) return
     const { w, h, scale, ca, sa, cb, sb } = p
     const density = fast ? 0.4 : Math.min(1.3, devicePixelRatio)
     const W = (scratch.width = Math.max(1, Math.floor(w * density))),

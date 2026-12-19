@@ -1,0 +1,32 @@
+{
+  "circularId": 44068,
+  "publishedAt": "2026-03-21T13:01:43.196Z",
+  "event": "EP260321a",
+  "paragraph": "WXT trigger and initial WXT and FXT localizations",
+  "paraphrase": "WXT triggered at 12:30:18 UTC. Its 3 arcmin region at (149.894, +0.397) and the initial FXT 20 arcsec circle at (149.9260, +0.4181) both have 90% confidence in J2000.",
+  "triggerAt": "2026-03-21T12:30:18Z",
+  "positions": [
+    {
+      "instrument": "WXT",
+      "frame": "J2000",
+      "shape": "circle",
+      "stationary": true,
+      "raDeg": 149.894,
+      "decDeg": 0.397,
+      "radiusArcsec": 180,
+      "confidence": 0.9,
+      "approximate": false
+    },
+    {
+      "instrument": "FXT",
+      "frame": "J2000",
+      "shape": "circle",
+      "stationary": true,
+      "raDeg": 149.926,
+      "decDeg": 0.4181,
+      "radiusArcsec": 20,
+      "confidence": 0.9,
+      "approximate": false
+    }
+  ]
+}

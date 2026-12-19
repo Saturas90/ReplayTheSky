@@ -53,8 +53,43 @@
         <div id="points"></div>
         <div id="tools"></div>
         <div class="menu" id="layers" hidden></div>
-        <div id="legend"></div>
-        <span id="credit">Illustrative sky</span>
+        <div id="mapKey">
+          <div id="legend"></div>
+          <span id="credit">Illustrative sky</span>
+          <span id="fieldScale" hidden
+            ><span id="fieldScaleLabel"></span><span id="fieldScaleBar" class="scale"></span
+          ></span>
+        </div>
+        <section id="atlas" aria-label="Whole sky" hidden>
+          <div class="atlasBar">
+            <button data-act="returnSky">Back to view</button>
+            <button data-act="atlasReset">Whole sky</button>
+            <div id="atlasZoom"></div>
+          </div>
+          <div class="atlasStatus"><b id="atlasCount"></b><span id="atlasCoord"></span></div>
+          <div class="atlasFrame">
+            <div
+              id="atlasPlot"
+              role="group"
+              tabindex="0"
+              aria-label="Equatorial sky, arrows to pan, plus and minus to zoom"
+            >
+              <svg id="atlasGrid" aria-hidden="true"></svg>
+              <div id="atlasSymbols"></div>
+            </div>
+          </div>
+          <div class="atlasLegend">
+            <b>J2000</b> · North ↑ · East ← · RA 15° = 1h · Dec ±90° · <span id="atlasScale"></span>
+          </div>
+          <div class="atlasControls">
+            <span>Instruments</span>
+            <div id="atlasFilters"></div>
+          </div>
+          <p>
+            Clear filters for preferred positions. Numbers group overlapping marks. Longitude stretches
+            near the poles.
+          </p>
+        </section>
         <div id="catalog" hidden></div>
       </section>
       <aside aria-label="Event details" id="details" hidden></aside>
@@ -66,7 +101,8 @@
           <button id="dateBtn" data-act="time" title="Go to time">
             <span id="date"></span><strong id="clock"></strong>
           </button>
-          <button id="demo" data-act="about"><i></i>Demo replay</button>
+          <span id="delivery" hidden>Synthetic delivery</span>
+          <button id="demo" data-act="about"><i></i>Rust replay</button>
         </div>
       </div>
       <div id="timeline">
@@ -74,6 +110,7 @@
           id="track"
           role="slider"
           aria-label="Replay time UTC"
+          inert
           tabindex="0"
           aria-orientation="horizontal"
         >
@@ -84,11 +121,29 @@
         <div id="milestones"></div>
       </div>
       <div id="speeds" class="menu" hidden></div>
+      <div id="chronology" hidden>
+        <div role="group" aria-label="Replay chronology">
+          <button data-act="knowledge" aria-pressed="true">Knowledge</button>
+          <button data-act="exposure" aria-pressed="false">Observations</button>
+        </div>
+        <button data-act="skip" aria-label="Skip to next change">Skip gap</button>
+        <span id="elapsed" role="status"></span>
+        <span id="fixedCutoff" hidden></span>
+      </div>
     </footer>
+    <template id="datasetChoice">
+      <dialog id="datasetPicker" aria-labelledby="datasetTitle">
+        <h2 id="datasetTitle">Linked dataset unavailable</h2>
+        <p>This server has one dataset. Choose it to start at its opening time.</p>
+        <div class="choices">
+          <button id="useDataset">Open <span id="datasetName"></span></button>
+        </div>
+      </dialog>
+    </template>
     <dialog id="modal" aria-labelledby="modalHeading"></dialog>
     <div id="announcer" class="sr" role="status"></div>
     <div id="fault" role="alert" hidden>
-      Could not load replay. <button data-act="reset">Retry</button>
+      Could not load replay. <button data-act="retry">Retry</button>
     </div>
   </body>
 </html>

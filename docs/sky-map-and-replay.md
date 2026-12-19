@@ -2,11 +2,15 @@
 
 ## First visit
 
+The current Rust demo opens at 08:01 UTC with the first candidate. The [walkthrough](ui-demo.md#explore) describes the available controls. The following is a planned design target.
+
 Open the case, select **Next change** to see a refined position, then advance to the first optical detection. Choose **Why this candidate?** and follow **FXT position** to its source. Aim for a first explanation in about a minute. Check the interaction count and readable labels in a timed walkthrough. This is a design target, with no usability study yet.
 
 A opens a case directly. Place the event, mode, UTC cutoff and source freshness above a compact timeline. Show the selected report, position, evidence and image slots without a map dependency. B adds a large sky view and a side panel. Use a dark plotting field, restrained colour, labelled symbols, readable UTC ticks and a legend. Only actual records and explicitly labelled test records receive marks. The offline grid needs no remote tiles or decorative stars.
 
 ## One view at a time
+
+The table combines the [working demo controls](#using-the-frozen-demo) with later design goals.
 
 The [snapshot contract](architecture.md) controls every panel. The server first constructs a [knowledge prefix](event-correlation.md#what-was-knowable), then derives cases, suggestions and available choices, then applies display filters. A filter cannot change a scientific assessment. The browser manages focus, viewport, playback and navigation. It projects only returned positions.
 
@@ -25,6 +29,14 @@ Use UTC exposure time on the light curve with smaller magnitudes higher, labelle
 On a new cutoff, cancel pending reads, invalidate the old rendering generation and clear transient details, image elements, object URLs, suggestions and derived scales before painting. Ignore late responses. Refit using eligible data, including after clearing a now-invalid selection, so an earlier view cannot inherit a zoom centred on a future target. Disable browser storage of sensitive responses, use scoped server caches and recheck image access on every request. No hidden future payload, preload, future tick label or future count. A step-forward action asks the server to move to a new cutoff. Show the destination only after the user advances. Historical replay tests measure the resulting application view, not a user's memory of visited pages.
 
 **Access.** At narrow widths switch between list and map with a collapsible case panel and persistent time controls. Provide visible focus, Tab order, Enter/Space activation, Escape to close and focus return to the initiating row or symbol. Give the list equivalent access to every plotted case. Supply text alternatives for geometry and all images, at least 44 CSS px touch targets, symbols beyond colour, 4.5:1 normal text contrast and reduced motion. A missing map, background or image never disables navigation.
+
+## Using the frozen demo
+
+Choose **Whole sky** to return to the overview. Select a case symbol or use the event list. The chart has separate **WXT** and **FXT** controls, so each instrument can be shown independently. Select a position and choose **Zoom to field** for the local view. In the field, **Compare positions** exposes eligible position layers. Toggle the individual WXT and FXT layers and choose **Fit visible layers** to fit those currently shown.
+
+Choose **Knowledge** to move the knowledge cutoff. Choose **Observations** to move through exposures within the fixed knowledge snapshot. The fixed cutoff remains visible and the observation cursor does not unlock later evidence. **Skip to next change** advances to the next change, and **Skip gaps during play** enables skipping during playback with the elapsed interval announced. Use browser Back to restore a previous deliberate view, including its selection, time and focus.
+
+These controls operate on frozen demo data. Persistent revisions, the broader last-visit and event filters, and additional real clock modes remain future work in ISSUE-0010, ISSUE-0018 and ISSUE-0019 respectively.
 
 ## Projection contract
 
@@ -47,6 +59,8 @@ For centre direction `c` define unit east `e` along increasing RA and north `n =
 Sample each spherical small circle using its own centre and tangent basis, project its boundary and subdivide until chord error is below 0.5 CSS px. For a centred radius r in radians, plotted radius is `scale × tan(r)`. Construct a central angular scale bar the same way, separately from the clickable marker. At a scale of 5 px per arcsecond near the centre, 10″ spans about 50 px in radius, with the candidate about 13.41 px away. A twofold zoom doubles both lengths for the same angular labels. No overlay on photographs without verified WCS, epoch and orientation.
 
 ## Guided replay
+
+The synthetic A2 pilot is available with `npm run demo:rust:pilot` and starts at 04:34 UTC. The normal Rust demo starts at 08:01 UTC. The overview, field and layer controls are available for the frozen demo. See [the available walkthrough](ui-demo.md#explore).
 
 Use **Synthetic delivery · 22 March 2026 UTC** throughout. Start with 44068 already delivered. At A read the reported radii as text. From the overview milestone select the case in either direction. From the field milestone use the layers below.
 

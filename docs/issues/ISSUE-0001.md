@@ -20,7 +20,7 @@ Provide a private ESM npm setup and normalized offline position query. Ingestion
 
 Provide `src/core` for pure geometry and decisions, `src/app/probe.ts` for JSON input and output, `fixtures/a/position.json` and focused `tests/core`. The adapter reads the fixture and validates input before supplying core values. Use the `Cone` fields in ADR-003. Inspect existing setup and geometry and supplement them as needed. Their presence is not acceptance evidence.
 
-Install and lock compatible TypeScript, Node types, tsx, Vitest, fast-check, ESLint with TypeScript support, Prettier, lossless-json and Zod. Configure strict type checking and the [initial scripts](../acceptance.md#commands). The probe runs offline and sends no external request. Core geometry is independent of files and network access.
+Install and lock compatible TypeScript, Node types, Vitest, fast-check, ESLint with TypeScript support, Prettier, lossless-json and Zod. Configure strict type checking and the [initial scripts](../acceptance.md#commands). The probe runs offline and sends no external request. Core geometry is independent of files and network access.
 
 ## Automated acceptance
 

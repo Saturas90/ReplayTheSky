@@ -1,30 +1,63 @@
 # Local UI demo
 
-This cross-issue prototype responds to a later UI request and does not complete the planned issues. It starts paused at 08:01 UTC on 22 March 2026. The first report is at 13:02 on 21 March, the first optical signal and images at 08:00 on 22 March, and the second observation at 08:00 on 26 March. Deliveries are simulated and do not establish a discovery. The centered 90° gnomonic view is a demonstration, not a full-sky map. There is no live API or CLI.
+The default demo uses the Rust replay service. The [project register](../PROJECT_PLAN.md#task-register) tracks acceptance. It starts paused at 08:01 UTC on 22 March 2026. The first report is at 13:02 on 21 March, the first optical signal and images at 08:00 on 22 March, and the second observation at 08:00 on 26 March. Deliveries are simulated and do not establish a discovery. The centered 90° gnomonic view is a demonstration, not a full-sky map. There is no live API. The separate `npm run probe` command is available.
 
 ## Run locally
 
-On 18 December 2026 this was verified with Node 26. Stop any running development server before installing on Windows to avoid an esbuild file lock.
+With Node 26 and a Rust 2024 toolchain with Cargo, provision dependencies from the repository root. Stop any running development server before installing on Windows to avoid an esbuild file lock.
 
 ```powershell
 npm ci
-npm exec -- playwright install chromium --only-shell # optional browser provisioning
-$env:REPLAY_DIR = '.local/demo'
+cargo fetch --locked --manifest-path crates/replay-evidence/Cargo.toml
 npm run demo
 ```
 
-Open http://127.0.0.1:4173/ on the same machine. The server binds to loopback. Stop it with Ctrl+C. Set `REPLAY_DIR` to the separate local demo data directory, or use `fixtures/ui` for the image-free fixture. The directory contains `replay.json`, optional `sample-markers.json` and a relative `cutouts/` directory. Data is read at startup. The locally ignored `.local/demo/` package used in verification contained six original ZTF PNGs via Fink. Keep local data and private paths out of published material.
+Open http://127.0.0.1:4183/ on the same machine. `npm run demo:rust` is an alias for the Rust-backed default. The launcher `scripts/rust-ui.mjs` also detects a local toolchain when `cargo` is absent from PATH. Stop with Ctrl+C.
+
+## Local Circular workspace
+
+After the setup above, run `npm run start` and open http://127.0.0.1:4173/ on the same machine. Choose **Import** and select a local GCN Circular JSON file. Open the resulting revision in **Events**, then inspect its evidence and source passage. Bookmark the revision link. To return to the same view after stopping the server with Ctrl+C, run `npm run start` again and open the bookmark. The persistent workspace is separate from the demo on port 4183.
+
+Extraction uses a bounded grammar and can leave unsupported or ambiguous statements unresolved. A local receipt supports received-time replay. Historical availability and physical identity require separate evidence. Network import by GCN number and refresh are planned. Run `npm run build` and then `node scripts/rust-ui.mjs workspace-tests` for the offline browser check. It exercises an empty temporary store, source passages and a saved link after restart. See the [ISSUE-0011 evidence](issues/ISSUE-0011/kontext.md#persistent-workspace) for the recorded checks and limits.
+
+## Optional data
+
+Set `REPLAY_DIR` to the separate local demo data directory, or use `fixtures/ui` for the image-free fixture. The directory contains `replay.json`, optional `sample-markers.json` and a relative `cutouts/` directory. Data is read at startup. The locally ignored `.local/demo/` package used in verification contained six original ZTF PNGs via Fink. Keep local data and private paths out of published material.
+
+The preview shows two 63×63 ZTF image trios via Fink at 08:00 UTC on 22 and 26 March. If the package is missing or an image does not match, the slot explains the absence without pixels. There is no automatic synthetic replacement.
+
+## Control modes
+
+The normal preview starts and resets at 08:01 on 22 March with the first image trio when available. The initial visible 30-hour window runs from 08:00 on 21 March to 14:00 on 22 March UTC. Five milestones run from the 13:02 alert on 21 March to 08:00 on 26 March. Left and Right on the focused timeline move one minute. **Previous change** and **Next change** jump between milestones. `npm run demo:rust:synthetic` and `npm run demo:rust:pilot` start at 04:34 with the first alert at 13:05. Synthetic test images begin at 08:05. The pilot has no pixels. Both use the same port. Stop with Ctrl+C. `npm run verify` runs the Rust checks on a separate loopback server at port 4184. The Rust server and CLI share point-1 geometry. The TypeScript probe remains available for A1. These controls do not establish historical or live availability.
+
+Rust uses fixed Case A evidence and reads optional synthetic `sample-markers.json` and bound images from the package. This is not a general import. Without a package it uses embedded sample markers and no images. A valid manifest without valid markers leaves the sample layer absent. The Rust service supplies map IDs, directions and circle vectors. Images are embedded PNGs. Rust retains its own explanations and measurement precision.
+
+## Tests
+
+For browser checks install Chromium with `npm exec -- playwright install chromium --only-shell`. Full Rust verification also requires rustfmt and Clippy.
+
+| Command | Purpose |
+| --- | --- |
+| `npm test` | Rust and shared Vitest tests including the independent A1 probe |
+| `npm run test:rust` | Rust tests alone |
+| `npm run check` | Lint, type checks and tests |
+| `npm run e2e` | Shared browser tests on port 4184 |
+| `npm run verify` | Full checks including Rust browser tests |
+
+`npm test -- tests/core/position.test.ts` filters Vitest to the position tests while still running Cargo. The [integrated verification record](issues/ISSUE-0009/kontext.md#stand) describes the tested state at that time.
+
+Data, snapshot and HTTP behavior is tested in Rust. `crates/replay-evidence/tests/core.rs` checks timed evidence and source boundaries. `crates/replay-evidence/tests/correlation.rs` checks candidate evaluation and geometry. `crates/replay-evidence/tests/browser.rs` checks replay views, image timing and request validation. `crates/replay-evidence/tests/browser.mjs` exercises the browser service. `crates/replay-evidence/src/adapters/case_a/ztf/tests.rs` checks optional markers and image binding. Shared TypeScript tests cover UI logic and the independent position probe.
+
+Earlier results apply to their recorded source states and do not establish a result for the current changes. These checks do not independently qualify FITS or WCS registration.
 
 ## Explore
 
-Drag the map, zoom or recenter it, and use Layers to toggle the illustrative sky, coordinate grid and markers. The stars and dust are illustrative and can be switched off. Sample markers are fictional and carry no observational evidence. Select an event for its details, light curve, source links and position comparison. Select a photometry point to inspect its Template, Science and Difference images. Use the timeline to play, pause, change speed, step or jump to milestones and times. Rewinding changes which evidence is visible.
+Drag the map, zoom or recenter it, and use Layers to toggle the illustrative sky, coordinate grid and markers. The stars and dust are illustrative and can be switched off. Sample markers are fictional and carry no observational evidence. Select an event for its details, light curve, source links and position comparison. Select a photometry point to inspect its Reference, Science and Difference images. Use the timeline to play, pause, change speed, step or jump to milestones and times. Rewinding changes which evidence is visible.
 
-For a short route, press Left twice on the focused timeline slider, select Play, use the date control to jump to 26 March, open Evidence, then choose Settings > Reset demo.
+In the Rust demo on port 4183, press Tab until the timeline slider is focused at 08:01, then press Left twice to reach 07:59, before the candidate. Select Next change to reach 08:00 and open Evidence for one point. Press Escape, select Next change to reach the 23:10 GCN 44084 report, then select it again to reach 26 March 08:00. Open Evidence again for two points. Press Escape, then choose Settings > Reset demo.
 
 The image package binds bytes to an exposure using filenames, source URLs and SHA-256 checks. This is not an independent WCS or sky-registration verification. External source pages may contain later revisions. The position comparison is geometric.
 
 ## Implementation and evidence
 
-The local prototype uses `src/core/view.ts` for view types, `src/core/snapshot.ts` for time-filtered snapshots, `src/adapters/demo.ts` for package loading and image checks, and `src/app/http.ts` for the local server. A later source can integrate by supplying the replay contract used by the snapshot layer.
-
-`npm run verify` passed 13 Vitest tests and 11 Chromium tests. With `REPLAY_DIR=fixtures/ui`, `npm run e2e` passed 10 tests and intentionally skipped 1 image-dependent test. Local evidence is in `.gate-logs/ui-demo/verify-final.log`, `fallback-final.log` and `screens-final.log`. Screenshots were checked locally at 1672×941 (map 1199×698), 1440×900, 1280×720, 820×1180, 390×844 and 360×800. The actual 07:59 and 08:01 views were compared. Screenshots stay local. The timeline places 08:01 at 80.056% of the 30-hour window. The inset shows projected positions and the 10″ radius separately from the original images because their pixel registration is unverified.
+The Rust service starts through `scripts/rust-ui.mjs` and supplies fixed Case A evidence to the shared TypeScript UI. `fixtures/ui/replay.json` is a minimal image-free Rust manifest. The fixture also provides map markers. Images are delivered inline.

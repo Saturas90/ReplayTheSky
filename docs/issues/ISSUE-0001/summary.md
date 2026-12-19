@@ -9,6 +9,6 @@ All 58 versioned files at acceptance matched the Unit 5 manifest. All five units
 - `npm test -- tests/core` passed 64 tests in four files.
 - `npm run check` passed formatting, lint, type checking and all 64 tests.
 
-The isolated CLI test covers instrumented Node connection and DNS APIs. Worker and child process permissions remain enabled and the test does not establish system-wide network isolation. Browser, live service and storage checks are outside this issue. No work is deferred.
+The isolated CLI test covers instrumented Node connection and DNS APIs. At acceptance, worker and child process permissions remained enabled. The current isolated test requires neither permission. It does not establish system-wide network isolation. Browser, live service and storage checks are outside this issue. No work is deferred.
 
 ISSUE-0002 has its prerequisite and frozen inputs available. Its next step is the issue phase.

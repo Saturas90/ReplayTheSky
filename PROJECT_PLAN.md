@@ -6,11 +6,11 @@ Open the offline demo on EP260321a. Select the second X-ray report and watch the
 
 **Goal.** Explore how independent observations change a case over time. Could software have connected astronomical observations before scientists published the connection? The README describes correlation and replay. Testing for a lead adds a hypothesis. Even an earlier reproducible suggestion would tell us nothing about private recognition.
 
-**Decision.** Use strict TypeScript for ingestion, science and browser interaction. Start with [ISSUE-0001](docs/issues/ISSUE-0001.md), an offline position query with independent numerical controls. The largest uncertainty is whether the optical data were actually retrievable early enough. No product decision is needed to start. Revisit distribution rights before bundling third-party material.
+**Decision.** From ISSUE-0002 use Rust for ingestion, scientific calculations, replay and the local service. Keep strict TypeScript for browser interaction and the accepted [ISSUE-0001](docs/issues/ISSUE-0001.md) reference probe. The largest uncertainty is whether the optical data were actually retrievable early enough. Revisit distribution rights before bundling third-party material.
 
 ## Starting point and route
 
-At inspection on 2026-12-18, `main` at `d0476a0` tracked only [README.md](README.md), with a clean working tree. Its heading is ReplayTheSky and its single sentence states the goal of cross-observatory correlation and historical replay. It contains no links, setup instructions, implementation claims or release status. No existing project instructions, licence, planning system, case archive, tool configuration, tests or CI were present. Node 26.5.0 and npm 11.17.0 were on the local path. No global tsc, Rust compiler or Cargo was found. Installed tools are observations, not version pins. Preserve the README until the browser proof exists.
+At inspection on 2026-12-18, `main` at `d0476a0` contained only the original README. The browser proof was to precede its expansion. Local tool observations were not version pins.
 
 Start with the [task register](#task-register) and the selected issue. [Architecture](docs/architecture.md) records stack, boundaries, storage and recovery. [Source contracts](docs/data-sources.md) distinguish observed responses from assumptions. [Correlation](docs/event-correlation.md) owns eligibility and inference. [Sky map and replay](docs/sky-map-and-replay.md) describes the screens. [Acceptance](docs/acceptance.md) owns fixtures, commands, controls and evaluation. [Agent instructions](AGENTS.md) govern future sessions.
 
@@ -54,28 +54,29 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ID | Outcome and specification | Status | Priority | Size | Needs | Stage |
 | --- | --- | --- | --- | --- | --- | --- |
 | [ISSUE-0001](docs/issues/ISSUE-0001.md) | Offline FXT query, units and spherical controls | DONE | P0 | M | — | A |
-| [ISSUE-0002](docs/issues/ISSUE-0002.md) | Decode frozen reports and raw IDs into timed evidence | READY | P0 | M | 0001 | A |
-| [ISSUE-0003](docs/issues/ISSUE-0003.md) | Evaluate cone and mention paths with reasons | BACKLOG | P0 | M | 0002 | A |
-| [ISSUE-0004](docs/issues/ISSUE-0004.md) | Open and step through the source-backed browser case | BACKLOG | P0 | M | 0003 | A |
-| [ISSUE-0005](docs/issues/ISSUE-0005.md) | Select photometry and see bound image states | BACKLOG | P0 | M | 0004 | A |
-| [ISSUE-0006](docs/issues/ISSUE-0006.md) | Publishable quick start and real case walkthrough in the existing README | BACKLOG | P1 | S | 0005 | B |
-| [ISSUE-0007](docs/issues/ISSUE-0007.md) | Select the same timed event from overview or list | BACKLOG | P0 | M | 0005 | B |
-| ISSUE-0008 | [Local field and instrument layers](docs/sky-map-and-replay.md#local-field), MAP2 | BACKLOG | P0 | M | 0007 | B |
-| ISSUE-0009 | [Playback, pause, skip, observation cursor and Back](docs/sky-map-and-replay.md#one-view-at-a-time), UI2 | BACKLOG | P0 | M | 0008 | B |
-| ISSUE-0010 | [SQLite capture, migrations and revision publishing](docs/architecture.md#adr-005--publish-only-complete-revisions), DB1 crash paths | BACKLOG | P0 | M | 0005 | B |
-| ISSUE-0011 | [Open imported files as persistent cases with extracted claims](docs/data-sources.md#bounded-extraction), C01–C04, DATA1 | BACKLOG | P0 | M | 0010 | B |
-| ISSUE-0012 | [Fetch chosen GCN numbers and bounded archive windows](docs/data-sources.md#discovery-and-resumption), DATA1 | BACKLOG | P1 | M | 0011 | B |
-| ISSUE-0013 | [Execute and refresh both Fink lookups with exact histories](docs/data-sources.md#fink-science-portal-and-ztf), ID1, C10 | BACKLOG | P1 | M | 0011 | B |
-| ISSUE-0014 | [Qualify one permitted cutout trio](docs/data-sources.md#image-binding), record binding or precise blocker | BACKLOG | P1 | S | 0005 | B |
+| [ISSUE-0002](docs/issues/ISSUE-0002.md) | Decode frozen reports and raw IDs into timed evidence | DONE | P0 | M | 0001 | A |
+| [ISSUE-0003](docs/issues/ISSUE-0003.md) | Evaluate cone and mention paths with reasons | DONE | P0 | M | 0002 | A |
+| [ISSUE-0004](docs/issues/ISSUE-0004.md) | Open and step through the source-backed browser case | DONE | P0 | M | 0003 | A |
+| [ISSUE-0005](docs/issues/ISSUE-0005.md) | Select photometry and see bound image states | DONE | P0 | M | 0004 | A |
+| [ISSUE-0006](docs/issues/ISSUE-0006.md) | Publishable quick start and real case walkthrough in the existing README | REVIEW | P1 | S | 0005 | B |
+| [ISSUE-0007](docs/issues/ISSUE-0007.md) | Select the same timed event from overview or list | DONE | P0 | M | 0005 | B |
+| ISSUE-0008 | [Local field and instrument layers](docs/sky-map-and-replay.md#local-field), MAP2 | DONE | P0 | M | 0007 | B |
+| ISSUE-0009 | [Playback, pause, skip, observation cursor and Back](docs/sky-map-and-replay.md#one-view-at-a-time), UI2 | DONE | P0 | M | 0008 | B |
+| ISSUE-0010 | [SQLite capture, migrations and revision publishing](docs/architecture.md#adr-005--publish-only-complete-revisions), DB1 crash paths | DONE | P0 | M | 0005 | B |
+| ISSUE-0011 | [Open imported files as persistent cases with extracted claims](docs/data-sources.md#bounded-extraction), C01–C04, DATA1 | DONE | P0 | M | 0010 | B |
+| ISSUE-0012 | [Fetch chosen GCN numbers and bounded archive windows](docs/data-sources.md#discovery-and-resumption), DATA1 | READY | P1 | M | 0011 | B |
+| ISSUE-0013 | [Execute and refresh both Fink lookups with exact histories](docs/data-sources.md#fink-science-portal-and-ztf), ID1, C10 | READY | P1 | M | 0011 | B |
+| ISSUE-0014 | [Qualify one permitted cutout trio](docs/data-sources.md#image-binding), record binding or precise blocker | READY | P1 | S | 0005 | B |
 | ISSUE-0015 | [Load, verify, cache and display real image bytes](docs/data-sources.md#image-binding), A4, C14 | BACKLOG | P1 | M | 0013, 0014 | B |
 | ISSUE-0016 | [Reconcile multiple instruments and out-of-order versions](docs/acceptance.md#case-b), B1–B3 | BACKLOG | P0 | M | 0011 | B |
 | ISSUE-0017 | [Reassess alternatives, conflict, withdrawal, split and merge](docs/event-correlation.md#deterministic-evaluation), C07–C18 | BACKLOG | P0 | M | 0013, 0016 | B |
 | ISSUE-0018 | [Search and filter events, review changes since last visit](docs/sky-map-and-replay.md#one-view-at-a-time), UI2 | BACKLOG | P1 | M | 0009, 0017 | B |
 | ISSUE-0019 | [Public, local and archive clocks across all views](docs/event-correlation.md#what-was-knowable), TIME1 with pinned conversions | BACKLOG | P0 | M | 0012, 0015, 0018 | B |
 | ISSUE-0020 | [Restore to a clean store and verify import health](docs/architecture.md#adr-006--operations-and-recovery), DB1 | BACKLOG | P1 | M | 0019 | B |
-| ISSUE-0021 | [Run offline checks and Chromium from a clean CI checkout](docs/acceptance.md#commands) | BACKLOG | P1 | S | 0005 | B |
+| ISSUE-0021 | [Run offline checks and Chromium from a clean CI checkout](docs/acceptance.md#commands) | READY | P1 | S | 0005 | B |
 | ISSUE-0022 | [Extend the README with the tested map-to-source path](docs/sky-map-and-replay.md#guided-replay), actual credited screenshot and optional recording | BACKLOG | P1 | S | 0006, 0019 | B |
 | ISSUE-0023 | [Verify the complete release on clean data](docs/acceptance.md), retain evidence and unresolved limitations | BACKLOG | P1 | S | 0020, 0021, 0022 | B |
+| [ISSUE-0024](docs/issues/ISSUE-0024.md) | Rust maintenance · Remove avoidable clones and make failure handling explicit | REVIEW | — | M | 0005, 0011 | — |
 
 A task moves from BACKLOG to READY only when every prerequisite has evidence and required inputs are available. Claim it as IN_PROGRESS, submit it for REVIEW after checks and mark DONE only on acceptance. Return review failures to IN_PROGRESS. Record concrete impediments as BLOCKED, then reassess readiness when resolved. Reopen on invalidated evidence. Never recycle IDs.
 
@@ -97,15 +98,40 @@ With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) coul
 
 ## Progress and next session
 
-On 2026-12-18 a cross-issue local UI prototype passed `npm run verify` and the image-free browser checks, with one intentional image-dependent skip. See [UI demo](docs/ui-demo.md) for setup, evidence and limits. This does not change issue acceptance or the register.
+The [README](README.md) provides the Rust entry point and case walkthrough. Setup and test guidance are in [UI demo](docs/ui-demo.md#tests).
+
+**Next · ISSUE-0016.** Reconcile [multiple instruments and out-of-order versions](docs/acceptance.md#case-b).
+
+The Rust demo uses the shared TypeScript UI. See [UI demo](docs/ui-demo.md#tests) for current commands and coverage.
+
+On 2026-12-19 the Rust preview gained local ZTF image trios. Usage, checks and limits are recorded in [UI demo](docs/ui-demo.md). Issue acceptance and the register remain unchanged.
+
+On 2026-12-19 the Rust preview was connected to the shared UI. Rewind and focus return were corrected. Checks and limits are recorded in [UI demo](docs/ui-demo.md). This does not change issue acceptance or the register.
+
+On 2026-12-18 a cross-issue local UI prototype passed its verification and image-free browser checks, with one intentional image-dependent skip. This historical result does not change issue acceptance or the register.
 
 On 2026-12-19, work started on the approved [ISSUE-0001 implementation plan](docs/issues/ISSUE-0001/implementation-plan.md). The isolated TypeScript baseline at `384579f` passed `npm ci` and `npm run check` with 13 tests. This baseline predates the probe.
 
-On 2026-12-19, all five units of ISSUE-0001 passed independent review and the project checks. On the final CLI change against `b1f422a`, `npm ci` succeeded and `npm run probe -- fixtures/a/position.json` returned the four A1 fields for GCN/44075/FXT at (149.9287°, 0.4177°) with a 10″ radius. Both `npm test -- tests/core` and `npm run check` passed all 64 tests. The [implementation record](docs/issues/ISSUE-0001/implementation-plan.md#implementation-record) includes failures, corrections and limits. Human acceptance of `c5ea619` was recorded on 2026-12-19. See the [closure summary](docs/issues/ISSUE-0001/summary.md). ISSUE-0002 is READY. The next step is to begin its issue phase.
+On 2026-12-19, all five units of ISSUE-0001 passed independent review and the project checks. On the final CLI change against `b1f422a`, `npm ci` succeeded and `npm run probe -- fixtures/a/position.json` returned the four A1 fields for GCN/44075/FXT at (149.9287°, 0.4177°) with a 10″ radius. Both `npm test -- tests/core` and `npm run check` passed all 64 tests. The [implementation record](docs/issues/ISSUE-0001/implementation-plan.md#implementation-record) includes failures, corrections and limits. Human acceptance of `c5ea619` was recorded on 2026-12-19. See the [closure summary](docs/issues/ISSUE-0001/summary.md). This made ISSUE-0002 eligible for implementation.
+
+**Delivery A · Technical acceptance, 2026-12-19.** Verified locally on ea6debf plus the Rust integration. See [checks and limits](docs/ui-demo.md#tests).
+
+- [0002](docs/issues/ISSUE-0002/kontext.md#stand) preserves exact IDs and reveals the 10″ refinement at 04:35 UTC.
+- [0003](docs/issues/ISSUE-0003/kontext.md#stand) finds a candidate at 2.6824″. Report support leaves physical identity open.
+- [0004](docs/issues/ISSUE-0004/kontext.md#stand) opens at 04:34 with `npm run demo:rust:pilot`. Both layouts passed rewind and reload.
+- [0005](docs/issues/ISSUE-0005/kontext.md#stand) shows a 2.075455 mag difference and exposure-specific image states. Independent ZTF qualification remains open under 0014.
+
+**Delivery B · [Map and replay](docs/sky-map-and-replay.md#using-the-frozen-demo).**
+
+- [0007](docs/issues/ISSUE-0007/kontext.md#stand) synchronizes the SVG overview, event list and case with the Rust snapshot.
+- [0008](docs/issues/ISSUE-0008/kontext.md#stand) adds the local field, independent comparison circles and angular scales.
+- [0009](docs/issues/ISSUE-0009/kontext.md#stand) separates observation and knowledge time, handles skipped intervals and restores views on Back.
+- [0010](docs/issues/ISSUE-0010/kontext.md#stand) publishes verified SQLite revisions and resumes interrupted work.
+- [0011](docs/issues/ISSUE-0011/kontext.md#stand) opens local Circulars with source passages and pinned revisions.
 
 ### Implementation prompt
 
-> Read AGENTS.md and PROJECT_PLAN.md in the current ReplayTheSky checkout. Implement exactly the next eligible issue, starting with ISSUE-0001 if still ready. Follow its contracts, run its checks and counterexamples, review the result and update the register and evidence. Leave unrelated work intact. Do not publish.
+> Read AGENTS.md and PROJECT_PLAN.md in the current ReplayTheSky checkout. Implement the next eligible issue in register priority order. Follow its contracts, run its checks and counterexamples, review the result and update the register and evidence. Leave unrelated work intact. Do not publish.
 
 ### Review prompt
 

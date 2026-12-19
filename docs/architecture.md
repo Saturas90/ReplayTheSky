@@ -1,8 +1,10 @@
 # ReplayTheSky architecture
 
-The first useful result is a position search that can run before anyone names an optical counterpart. The same calculation must explain a point in the browser, survive a corrected report and disappear at an earlier cutoff. This drives the boundaries below. All decisions describe planned work. Documentation links were checked on 2026-12-18. No timings are benchmarks.
+The first useful result is a position search that can run before anyone names an optical counterpart. The same calculation must explain a point in the browser, survive a corrected report and disappear at an earlier cutoff. This drives the boundaries below. The [register](../PROJECT_PLAN.md#task-register) distinguishes delivered work from planned work. Documentation links were checked on 2026-12-18. No timings are benchmarks.
 
-## ADR-001 · One strict TypeScript application
+The browser entry uses the Rust service and shared TypeScript UI. See [UI demo](ui-demo.md) for setup. The alternatives below record the historical decision.
+
+## ADR-001 · Rust replay with a TypeScript browser
 
 Compare one journey at the single-user load in ADR-006. Select a map point, rewind the case, select a light-curve point, open its image and follow the evidence to a source version. A delivers the case before B adds the map.
 
@@ -14,17 +16,19 @@ Compare one journey at the single-user load in ADR-006. Select a map point, rewi
 | Feedback and repair | Fast focused tests without a native rebuild, plus a separate type check. Shared schema changes expose both ends of a generated patch. A type assertion can bypass that protection, so retain negative runtime tests. | Cargo tests and compiler diagnostics constrain repairs well. Cold dependency compilation and relinking add work. Playwright would drive the real server and verify fragment swaps, zoom, Back and exact evidence links across the language boundary. |
 | Installation and load | Node, locked npm dependencies and local assets. One process on a laptop, later a small Linux container with a data volume. A few thousand rows and user-paced requests favour a short path to the browser. | A native binary plus assets simplifies deployment, though each target needs a build and browser tests need tooling. CPU throughput could matter for bulk archive scans. Both options wait on the same limited provider requests. |
 
-Choose **TypeScript** for the shorter path from a changed source field to a tested interaction. A single web language is the working preference in a tie. Reopen Rust if profiling representative imports after indexing shows that core computation still misses the [acceptance targets](acceptance.md), or a required transformation lacks a validated implementation. Keep one production implementation.
+The owner's choice of **Rust** supersedes the original single-language preference from ISSUE-0002 onward. The Rust library owns evidence, scientific decisions and replay. The local service sends only the eligible view to the strict TypeScript client, which renders it and handles interaction. Keep the accepted TypeScript position probe as an independent compatibility reference. Add new scientific rules in Rust.
 
 ## ADR-002 · Local toolchain and tests
 
 The project `.npmrc` sets `strict-allow-scripts=true` without changing global npm settings. In `package.json`, `allowScripts` permits the `esbuild@0.28.2` postinstall script and denies the install script of `fsevents`, an optional prebuilt macOS module. See the [npm project configuration](https://docs.npmjs.com/cli/v11/configuring-npm/npmrc/#per-project-config-file).
 
-Use [Node 26 LTS](https://nodejs.org/en/about/previous-releases), npm with a committed lockfile, strict TypeScript ESM, `tsx` for CLI and server, `node:http` for same-origin assets and JSON, and esbuild for plain browser TypeScript. Run `tsc` independently of transpilation, ESLint for unsafe patterns and Prettier for formatting. Pin compatible releases at first use after checking support, recent maintenance, advisories and licences.
+Use Rust 2024 and Cargo with the committed lockfile for the library and local service. Use [Node 26 LTS](https://nodejs.org/en/about/previous-releases), npm with its lockfile, strict TypeScript ESM, Node’s native TypeScript support for the reference probe and esbuild for the browser. Run `tsc` independently of transpilation, ESLint for unsafe patterns and Prettier for formatting. Pin compatible releases at first use after checking support, recent maintenance, advisories and licences.
 
-Vitest shares the TypeScript modules and fixtures with the CLI. Add fast-check for reproducible generated cases and shrinking. [Playwright](https://playwright.dev/docs/intro) supports Node 26 and tests what a Chromium user can actually read and select. Install its browser during setup. Keep the offline path independent of provider access, accounts and model services. Reassess the runner if measured startup dominates focused tests or module resolution diverges from Node. Add browser engines when a supported interaction shows portability risk. [Acceptance](acceptance.md) owns the planned setup, local demo entry point and check commands.
+Vitest shares the TypeScript modules and fixtures with the CLI. Add fast-check for reproducible generated cases and shrinking. [Playwright](https://playwright.dev/docs/intro) supports Node 26 and tests what a Chromium user can actually read and select. Install its browser during setup. Keep the offline path independent of provider access, accounts and model services. Reassess the runner if measured startup dominates focused tests or module resolution diverges from Node. Add browser engines when a supported interaction shows portability risk. [Acceptance](acceptance.md) owns acceptance contracts and command expectations.
 
 ## ADR-003 · One process with a pure core
+
+For the Rust implementation the core and adapter paths below are relative to `crates/replay-evidence`. Its example entry points currently provide application wiring. Browser paths are relative to the repository root.
 
 | Boundary | Owns | Excludes |
 | --- | --- | --- |
@@ -57,13 +61,15 @@ type Decoded<T> =
   | { ok: false, path: string, reason: string }
 ```
 
-Validate coordinate ranges and units before constructing branded domain values. Parse raw UTF-8 text with lossless-json **before** Zod. Reject duplicate keys. Accept a decimal ID only from a digit string or the exact integer token, rejecting exponent, fraction and already converted JavaScript numbers. Keep namespaced IDs as strings through bound SQL parameters, SQLite `TEXT`, JSON, DOM selection and encoded URL parameters. Never call `response.json()` on provider records. Preserve raw decimal and time tokens before any scientific conversion. Map missing, invalid and unknown values to distinct outcomes with provenance.
+Validate coordinate ranges and units before constructing domain values. Decode raw UTF-8 without rounding numbers. Rust reads exact tokens with Serde `RawValue`. The TypeScript reference uses lossless-json before Zod. Reject duplicate keys. Accept a decimal ID only from a digit string or the exact integer token, rejecting exponent, fraction and already converted JavaScript numbers. Keep namespaced IDs as strings through bound SQL parameters, SQLite `TEXT`, JSON, DOM selection and encoded URL parameters. Never call `response.json()` on provider records. Preserve raw decimal and time tokens before any scientific conversion. Map missing, invalid and unknown values to distinct outcomes with provenance.
 
 **View contract.** The server takes dataset revision, mode, clock, cutoff, filters, event and selection. It returns one coherent snapshot for list, map, case, timeline, plot, images and evidence. Clocks are public or received. Modes are strict or reconstruction, with synthetic strict runs distinctly labelled. Freeze rules and source membership per dataset revision. Use opaque revision handles, never counts or hashes of future content in labels. Resolve selections only against eligible data. Hidden and absent IDs give the same response. Ignore superseded browser requests and replace all panels together.
 
 ## ADR-004 · Append-only evidence and reversible decisions
 
-A uses immutable in-memory inputs. B implements the same repository port with [SQLite](https://www.sqlite.org/whentouse.html), one local writer and immutable files addressed by SHA-256. Enable foreign keys on every connection, use strict tables, bound statements and short transactions. Isolate [node:sqlite](https://nodejs.org/api/sqlite.html) behind the port because its API is a release candidate. Exercise it against real database files on each runtime upgrade.
+A uses immutable in-memory inputs. B uses [SQLite](https://www.sqlite.org/whentouse.html), one local writer and immutable files addressed by SHA-256. The Rust `app::Repository` port is implemented by `SqliteStore` using [rusqlite](https://github.com/rusqlite/rusqlite) 0.44.0 with bundled SQLite. Enable foreign keys on every connection, use strict tables, bound statements and short transactions.
+
+ISSUE-0010 provides two checked migrations, local evidence files and bounded frozen evaluation. A published run describes the complete revision. Earlier received-time cutoffs are read from that revision and re-evaluated. DB1 exercises real process interruptions and recovery, including migration, but does not simulate power loss. The operational backup and restore drill remains in ISSUE-0020.
 
 [PostgreSQL](https://www.postgresql.org/docs/current/mvcc-intro.html) offers concurrent transactions and row-level controls at the cost of a server, credentials and separate administration. Revisit for multiple independent writers or sustained lock contention. For B, bounded local scans after time and key filtering suffice. Measure before adding a spatial extension, search service, worker, broker or cache server. Consuming a future stream only requires a source adapter and durable progress.
 

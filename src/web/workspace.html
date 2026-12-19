@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0c111d" />
+    <title>Events · ReplayTheSky</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/workspace.css" />
+    <script defer src="/workspace.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg aria-hidden="true" viewBox="0 0 56 40">
+          <path
+            fill="currentColor"
+            d="M37 5C14 6 1 18 2 26c2 8 13 9 26 6C17 33 5 31 6 25 7 18 22 8 37 6zm9-5 2 6 6 2-6 2-2 6-2-6-6-2 6-2zM38 22v15l-9-7.5zm11 0v15l-9-7.5z"
+          />
+        </svg>
+        ReplayTheSky
+      </div>
+      <nav aria-label="Workspace"><a id="events" href="/" aria-current="page">Events</a></nav>
+      <span class="local">Local workspace</span>
+      <button id="import" disabled>
+        <svg aria-hidden="true" viewBox="0 0 24 24">
+          <path d="M12 15V3m-5 5 5-5 5 5M4 13v7h16v-7" />
+        </svg>
+        Import
+      </button>
+      <input id="file" type="file" hidden accept=".json,application/json" />
+    </header>
+    <main>
+      <p role="status" id="status"></p>
+      <p role="alert" id="error"></p>
+      <div id="view"></div>
+    </main>
+    <template id="empty">
+      <section class="empty">
+        <svg aria-hidden="true" viewBox="0 0 260 155" fill="none">
+          <circle cx="130" cy="79" r="67" stroke="#313e5a" stroke-dasharray="3 7" />
+          <circle cx="130" cy="79" r="53" fill="#121d32" stroke="#304261" />
+          <ellipse cx="130" cy="79" rx="109" ry="31" stroke="#55719b" transform="rotate(-20 130 79)" />
+          <path
+            d="M103 44h36l17 17v54h-53z"
+            fill="#13243a"
+            stroke="#97f4d8"
+            stroke-width="2.5"
+            stroke-linejoin="round"
+          />
+          <path
+            d="M139 44v17h17M115 73h22m-22 12h29m-29 12h18"
+            stroke="#97f4d8"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <path d="m186 23 3 8 8 3-8 3-3 8-3-8-8-3 8-3z" fill="#7ef9ce" />
+          <path d="m71 98 2 6 6 2-6 2-2 6-2-6-6-2 6-2z" fill="#b3a5fa" />
+          <circle cx="211" cy="69" r="4" fill="#7ef9ce" />
+        </svg>
+        <h1>No events yet</h1>
+        <p>
+          Import a GCN Circular to explore the reported observations and their exact source passages.
+        </p>
+        <button id="choose">Choose JSON file</button>
+        <small>Up to 5 MiB · Files are stored on this device</small>
+      </section>
+    </template>
+  </body>
+</html>

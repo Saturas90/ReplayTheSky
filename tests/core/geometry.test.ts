@@ -70,10 +70,30 @@ test('north is up, increasing RA points left and the back hemisphere is clipped'
   expect(projected.y).toBeCloseTo(200)
   expect(p.inverse({ x: 400, y: 0 }).decDeg).toBeCloseTo(26.565051, 5)
   expect(p.project({ raDeg: 180, decDeg: 0 })).toBeNull()
-  const b = plane({ raDeg: 303.73743, decDeg: 81.77884, fov: 1 / 60 }, 600, 400)
-  const v = b.project({ raDeg: 303.7429, decDeg: 81.7794 })!
-  expect(v.x).toBeCloseTo(271.84, 1)
-  expect(v.y).toBeCloseTo(179.84, 1)
+})
+
+test.each([
+  [149.9287, 0.4177, 149.9287041, 0.4184451, 0.01476, 2.68236],
+  [303.73743, 81.77884, 303.7429, 81.7794, 2.816, 2.016],
+])('MAP2 fixed centre and offset at RA %d Dec %d', (raDeg, decDeg, ra, dec, east, north) => {
+  const b = plane({ raDeg, decDeg, fov: 1 / 60 }, 300, 240)
+  const v = b.project({ raDeg: ra, decDeg: dec })!
+  expect(Math.abs(v.x - (150 - 5 * east))).toBeLessThan(0.05)
+  expect(Math.abs(v.y - (120 - 5 * north))).toBeLessThan(0.05)
+  const center = b.inverse({ x: 150, y: 120 })
+  expect(separation(center, { raDeg, decDeg })).toBeLessThan(0.00001)
+  const offset = b.inverse({ x: 150 - 5 * east, y: 120 - 5 * north })
+  expect(separation(offset, { raDeg: ra, decDeg: dec })).toBeLessThan(0.01)
+})
+
+test.each([-90, 90])('the local field uses the zero meridian at pole %d', (decDeg) => {
+  const b = plane({ raDeg: 137, decDeg, fov: 1 / 60 }, 300, 240)
+  expect(b.inverse({ x: 150, y: 120 })).toEqual({ raDeg: 0, decDeg })
+  const direction = { raDeg: 90, decDeg: Math.sign(decDeg) * (90 - 1 / 3600) }
+  const p = b.project(direction)!
+  expect(p.x).toBeCloseTo(145)
+  expect(p.y).toBeCloseTo(120)
+  expect(separation(b.inverse(p), direction)).toBeLessThan(0.00001)
 })
 
 test('inverse projection and anchored zoom stay at the pointer across the seam', async () => {

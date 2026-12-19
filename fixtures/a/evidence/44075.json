@@ -1,0 +1,22 @@
+{
+  "circularId": 44075,
+  "publishedAt": "2026-03-22T04:32:32.742Z",
+  "event": "EP260321a",
+  "paragraph": "FXT ground analysis and WXT trigger reference",
+  "paraphrase": "FXT ground analysis placed the source at J2000 (149.9287, +0.4177) with a 90% radius of about 10 arcsec. This report gives 12:23:07 UTC for the WXT trigger.",
+  "triggerAt": "2026-03-21T12:23:07Z",
+  "positions": [
+    {
+      "instrument": "FXT",
+      "frame": "J2000",
+      "shape": "circle",
+      "stationary": true,
+      "raDeg": 149.9287,
+      "decDeg": 0.4177,
+      "radiusArcsec": 10,
+      "confidence": 0.9,
+      "approximate": true,
+      "refines": "GCN/44068/FXT"
+    }
+  ]
+}

@@ -7,27 +7,33 @@
     "node": ">=26 <27"
   },
   "scripts": {
-    "probe": "node --import tsx src/app/probe.ts",
-    "build": "esbuild src/web/main.ts --bundle --outdir=dist --target=es2022 --loader:.woff2=file --asset-names=[name] --legal-comments=linked",
-    "demo": "npm run build && tsx src/app/server.ts",
-    "test": "vitest run",
-    "e2e": "playwright test",
-    "check": "prettier --check . && eslint . --max-warnings 0 && tsc --noEmit && npm test",
-    "verify": "npm run check && npm run build && npm run e2e"
+    "probe": "node src/app/probe.ts",
+    "build": "esbuild src/web/main.ts src/web/workspace.ts --bundle --outdir=dist --target=es2022 --loader:.woff2=file --asset-names=[name] --legal-comments=linked",
+    "start": "npm run build && node scripts/rust-ui.mjs workspace",
+    "demo": "npm run demo:rust",
+    "demo:rust": "npm run build && node scripts/rust-ui.mjs ztf",
+    "demo:rust:synthetic": "npm run build && node scripts/rust-ui.mjs two-epochs",
+    "demo:rust:pilot": "npm run build && node scripts/rust-ui.mjs pilot",
+    "test": "npm run test:rust && vitest run",
+    "test:rust": "node scripts/rust-ui.mjs test",
+    "lint": "prettier --check . && eslint . --max-warnings 0 && tsc --noEmit",
+    "check": "npm run lint && node scripts/rust-ui.mjs lint && npm test",
+    "e2e": "npm run build && playwright test",
+    "verify": "npm run verify:rust",
+    "verify:rust": "npm run check && npm run e2e && node scripts/rust-ui.mjs browser-tests && node scripts/rust-ui.mjs workspace-tests"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "5.3.2",
     "lossless-json": "4.3.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@fontsource-variable/inter": "5.3.2",
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
     "esbuild": "0.28.2",
     "eslint": "10.17.0",
     "fast-check": "5.0.1",
     "prettier": "3.10.3",
-    "tsx": "4.23.16",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0",
     "vitest": "5.1.2"

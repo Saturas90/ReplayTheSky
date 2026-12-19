@@ -1,0 +1,613 @@
+use super::*;
+use crate::adapters::{case_a, snapshot};
+use crate::core::correlation::evaluate;
+use std::cell::Cell;
+use std::process::Command;
+
+#[path = "../../../tests/support/database.rs"]
+mod database;
+use database::{TestResult, with_scratch};
+
+const CRASH: &str = "REPLAY_TEST_INTERRUPTION";
+
+pub(super) fn checkpoint(stage: &str) {
+    if std::env::var(CRASH).as_deref() == Ok(stage) {
+        // This is the disposable child. Do not unwind transaction guards or
+        // close the SQLite connection. The next opener must recover its journal.
+        std::process::exit(67);
+    }
+}
+
+fn scalar(db: &Connection, sql: &str) -> rusqlite::Result<i64> {
+    db.query_row(sql, [], |row| row.get(0))
+}
+
+#[test]
+fn db1_interrupted_import() -> TestResult {
+    let schedule = case_a::pilot();
+    if std::env::var_os(CRASH).is_some() {
+        let root = std::env::current_dir()?;
+        assert_eq!(
+            root.parent()
+                .ok_or("missing scratch parent")?
+                .canonicalize()?,
+            std::env::temp_dir().canonicalize()?
+        );
+        assert!(
+            root.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("replay-db-"))
+        );
+        let mut store = SqliteStore::open(".", Frozen)?;
+        store.capture("history", &schedule[3], Retention::Local)?;
+        store.resume()?;
+        panic!("child missed the requested checkpoint");
+    }
+
+    for stage in [
+        "after-file",
+        "after-capture",
+        "during-extraction",
+        "before-switch",
+        "mid-migration",
+    ] {
+        with_scratch(|dir| {
+            let db_path = dir.join("evidence.sqlite3");
+            let upgrade = stage == "mid-migration";
+            let mut store = if upgrade {
+                // The first real schema can capture receipts but cannot publish.
+                let blobs = dir.join("blobs");
+                fs::create_dir(&blobs)?;
+                SqliteStore {
+                    db: schema::open(&db_path, &Frozen::PROFILE, 1)?,
+                    dir: blobs,
+                    pipeline: Frozen,
+                }
+            } else {
+                SqliteStore::open(dir, Frozen)?
+            };
+            for (i, d) in schedule[..3].iter().enumerate() {
+                store.capture(&i.to_string(), d, Retention::Local)?;
+            }
+            let old = if upgrade {
+                store.capture("history", &schedule[3], Retention::Local)?;
+                None
+            } else {
+                store.resume()?
+            };
+            drop(store);
+            let child = Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "adapters::sqlite::tests::db1_interrupted_import",
+                    "--nocapture",
+                ])
+                .current_dir(dir)
+                .env(CRASH, stage)
+                .output()?;
+            assert_eq!(
+                child.status.code(),
+                Some(67),
+                "{stage}: {}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            if upgrade {
+                let db = Connection::open(&db_path)?;
+                assert_eq!(scalar(&db, "PRAGMA user_version")?, 1);
+                assert_eq!(scalar(&db, "SELECT count(*) FROM migrations")?, 1);
+                assert_eq!(
+                    scalar(
+                        &db,
+                        "SELECT count(*) FROM sqlite_schema WHERE name='revisions'"
+                    )?,
+                    0
+                );
+            }
+
+            let mut store = SqliteStore::open(dir, Frozen)?;
+            assert_eq!(store.latest()?, old, "{stage}");
+            let at = schedule[3].received_at;
+            let before = snapshot(&schedule[..3], at)?;
+            if let Some(first) = old.as_ref() {
+                assert_eq!(store.snapshot(first, at)?, before);
+            }
+            let published = store
+                .resume()?
+                .ok_or_else(|| format!("no revision after {stage}"))?;
+            drop(store);
+            let mut store = SqliteStore::open(dir, Frozen)?;
+            assert_eq!(store.resume()?.as_ref(), Some(&published), "{stage}");
+            let expected = snapshot(&schedule[..4], at)?;
+            assert_eq!(store.snapshot(&published, at)?, expected);
+            assert_eq!(
+                store.published_run(&published)?,
+                serde_json::json!(evaluate(&expected))
+            );
+            if let Some(first) = old.as_ref() {
+                assert_eq!(store.snapshot(first, at)?, before);
+            }
+
+            let db = &store.db;
+            assert_eq!(scalar(db, "PRAGMA foreign_keys")?, 1);
+            assert_eq!(
+                scalar(db, "SELECT count(*) FROM pragma_foreign_key_check")?,
+                0
+            );
+            assert_eq!(
+                scalar(db, "SELECT count(*) FROM revisions")?,
+                if upgrade { 1 } else { 2 }
+            );
+            assert_eq!(
+                scalar(db, "SELECT count(*) FROM receipts WHERE state='published'")?,
+                4
+            );
+            assert_eq!(scalar(db, "SELECT count(*) FROM observations")?, 1);
+            assert_eq!(scalar(db, "SELECT count(*) FROM candidates")?, 1);
+            assert_eq!(
+                scalar(
+                    db,
+                    "SELECT count(*) FROM evidence e JOIN observations o USING(operation,detection)
+             WHERE e.role='Measurement' AND o.pointer='/rows/0'"
+                )?,
+                1
+            );
+            assert_eq!(
+                scalar(
+                    db,
+                    "SELECT count(*) FROM evidence e JOIN deliveries d USING(operation)
+             JOIN claims c ON c.version=d.version AND c.event=e.event
+             WHERE e.role='Position' AND c.pointer='/positions/0'"
+                )?,
+                1
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+struct Interleaved<'a> {
+    path: &'a Path,
+    action: Cell<Option<Interruption>>,
+}
+
+enum Interruption {
+    ConcurrentPublication,
+    OversizedCone,
+    FileLoss,
+}
+
+impl Pipeline for Interleaved<'_> {
+    const PROFILE: Profile = Frozen::PROFILE;
+
+    fn extract(&self, delivery: &Delivery<'_>) -> std::result::Result<Extraction, Rejection> {
+        Frozen.extract(delivery)
+    }
+
+    fn evaluate(&self, inputs: &[Input], cutoff: UtcTime) -> Result<Run> {
+        match self.action.take() {
+            Some(Interruption::ConcurrentPublication) => {
+                let mut other = SqliteStore::open(self.path, Frozen)?;
+                other.capture("interleaved", &case_a::pilot()[1], Retention::Local)?;
+                other.resume()?;
+            }
+            Some(Interruption::OversizedCone) => {
+                let mut other = SqliteStore::open(self.path, Frozen)?;
+                let answer = case_a::pilot().remove(2);
+                let mut expanded: Value = serde_json::from_slice(answer.bytes)?;
+                expanded["objects"] =
+                    Value::Array((0..256).map(|id| Value::String(id.to_string())).collect());
+                let bytes = serde_json::to_vec(&expanded)?;
+                other.capture(
+                    "excess",
+                    &Delivery {
+                        bytes: &bytes,
+                        ..answer
+                    },
+                    Retention::Local,
+                )?;
+                other.resume()?;
+            }
+            Some(Interruption::FileLoss) => {
+                let newest = inputs.last().unwrap();
+                fs::remove_file(self.path.join("blobs").join(&newest.sha256))?;
+            }
+            None => {}
+        }
+        Frozen.evaluate(inputs, cutoff)
+    }
+}
+
+#[test]
+fn stale_evaluation_cannot_replace_the_newer_membership() -> TestResult {
+    with_scratch(|dir| {
+        let pipeline = Interleaved {
+            path: dir,
+            action: Cell::new(Some(Interruption::ConcurrentPublication)),
+        };
+        let mut store = SqliteStore::open(dir, pipeline)?;
+        let schedule = case_a::pilot();
+        store.capture("initial", &schedule[0], Retention::Local)?;
+        let published = store
+            .resume()?
+            .ok_or("no revision after concurrent publication")?;
+        let inputs = store.read(&published, schedule[1].received_at)?;
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(inputs[1].operation, "interleaved");
+        assert_eq!(scalar(&store.db, "SELECT count(*) FROM revisions")?, 1);
+        Ok(())
+    })
+}
+
+#[test]
+fn losing_a_staged_input_during_evaluation_preserves_the_previous_revision() -> TestResult {
+    with_scratch(|dir| {
+        let pipeline = Interleaved {
+            path: dir,
+            action: Cell::new(None),
+        };
+        let mut store = SqliteStore::open(dir, pipeline)?;
+        let schedule = case_a::pilot();
+        store.capture("one", &schedule[0], Retention::Local)?;
+        let old = store.resume()?;
+        store.capture("two", &schedule[1], Retention::Local)?;
+        store.pipeline.action.set(Some(Interruption::FileLoss));
+        assert_eq!(store.resume(), Err(StoreError::Unavailable));
+        assert_eq!(store.latest()?, old);
+        assert_eq!(store.status("two")?, Status::Unavailable);
+        store.capture("reacquired", &schedule[1], Retention::Local)?;
+        let next = store.resume()?;
+        assert_ne!(next, old);
+        assert_eq!(store.resume()?, next);
+        Ok(())
+    })
+}
+
+struct Versioned;
+
+impl Pipeline for Versioned {
+    const PROFILE: Profile = Profile {
+        extractor: "version-test-1",
+        ..Frozen::PROFILE
+    };
+
+    fn extract(&self, delivery: &Delivery<'_>) -> std::result::Result<Extraction, Rejection> {
+        let mut facts = Frozen.extract(delivery)?;
+        let doc = facts.document.as_mut().unwrap();
+        match doc.number.as_str() {
+            "44068" => doc.version = Some("0009007199254740993".into()),
+            "44075" => doc.edited_at = doc.published_at,
+            _ => {}
+        }
+        Ok(facts)
+    }
+
+    fn evaluate(&self, inputs: &[Input], cutoff: UtcTime) -> Result<Run> {
+        Frozen.evaluate(inputs, cutoff)
+    }
+}
+
+#[test]
+fn shared_versions_keep_receipts_and_expose_variants_only_when_eligible() -> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Versioned)?;
+        let schedule = case_a::pilot();
+        let reports = [&schedule[0], &schedule[1], &schedule[4]];
+        let at = reports[2].received_at;
+        for (i, d) in reports.iter().enumerate() {
+            store.capture(&format!("first{i}"), d, Retention::Local)?;
+            let other_wrapper = [b"\n".as_slice(), d.bytes].concat();
+            store.capture(
+                &format!("repeat{i}"),
+                &Delivery {
+                    bytes: &other_wrapper,
+                    ..(*d).clone()
+                },
+                Retention::Local,
+            )?;
+        }
+        let old = store
+            .resume()?
+            .ok_or("no revision after initial publication")?;
+        let first_run = store.published_run(&old)?;
+        assert_eq!(first_run["cones"].as_array().unwrap().len(), 3);
+        assert_eq!(first_run["mentions"].as_array().unwrap().len(), 1);
+        let later = at + chrono::TimeDelta::nanoseconds(1);
+        for (i, d) in reports.iter().enumerate() {
+            let source = std::str::from_utf8(d.bytes)?;
+            let changed = if i == 2 {
+                // Both tokens have the same f64 projection. The publication changed.
+                source.replace("\"mag\": 19.7", "\"mag\": 19.7000000000000001")
+            } else {
+                source.replace("\"paraphrase\": \"", "\"paraphrase\": \"Changed. ")
+            };
+            assert_ne!(changed.as_bytes(), d.bytes);
+            store.capture(
+                &format!("change{i}"),
+                &Delivery {
+                    received_at: later,
+                    bytes: changed.as_bytes(),
+                    ..(*d).clone()
+                },
+                Retention::Local,
+            )?;
+        }
+        let new = store.resume()?.ok_or("no revision after changed reports")?;
+        assert_eq!(scalar(&store.db, "SELECT count(*) FROM deliveries")?, 9);
+        assert_eq!(scalar(&store.db, "SELECT count(*) FROM versions")?, 6);
+        for (revision, cutoff, ambiguous) in
+            [(&old, later, false), (&new, at, false), (&new, later, true)]
+        {
+            let inputs = store.read(revision, cutoff)?;
+            assert_eq!(inputs.len(), if ambiguous { 9 } else { 6 });
+            for input in inputs {
+                let version = input.document.ok_or("receipt without document version")?;
+                assert_eq!(version.has_alternatives, ambiguous);
+                match version.number.as_str() {
+                    "44068" => assert_eq!(version.token.as_deref(), Some("0009007199254740993")),
+                    "44075" => assert_eq!(version.edited_at, version.published_at),
+                    "44084" => assert!(version.token.is_none() && version.edited_at.is_none()),
+                    _ => panic!("unexpected report"),
+                }
+            }
+        }
+        drop(store);
+        assert!(matches!(
+            SqliteStore::open(dir, Frozen),
+            Err(StoreError::DifferentProfile)
+        ));
+        Ok(())
+    })
+}
+
+#[test]
+fn shared_attribution_stays_bounded_for_many_localizations() -> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Frozen)?;
+        let mut source = case_a::pilot().remove(1);
+        let mut report: Value = serde_json::from_slice(source.bytes)?;
+        let text = "a".repeat(64 * 1024);
+        report["paraphrase"] = Value::String(text.clone());
+        report["positions"] = Value::Array(vec![report["positions"][0].take(); 128]);
+        let bytes = serde_json::to_vec(&report)?;
+        source.bytes = &bytes;
+        store.capture("many", &source, Retention::Local)?;
+        let revision = store
+            .resume()?
+            .ok_or("no revision after many localizations")?;
+        let retained = scalar(&store.db, "SELECT sum(length(detail)) FROM claims")?;
+        assert!(
+            retained < 2 * bytes.len() as i64,
+            "{retained} characters for {} input bytes",
+            bytes.len()
+        );
+        assert_eq!(
+            store.published_run(&revision)?["cones"]
+                .as_array()
+                .unwrap()
+                .len(),
+            128
+        );
+        // The displayed event key itself is repeated in every query and claim.
+        report["event"] = Value::String(text);
+        let large = serde_json::to_vec(&report)?;
+        source.bytes = &large;
+        store.capture("large", &source, Retention::Local)?;
+        assert_eq!(store.resume()?, Some(revision));
+        assert_eq!(store.status("large")?, Status::Rejected("TooLarge".into()));
+        Ok(())
+    })
+}
+
+#[test]
+fn databases_cross_windows_and_unix_migration_line_endings() -> TestResult {
+    for newline in ["\r\n", "\n"] {
+        with_scratch(|dir| {
+            let db = Connection::open(dir.join("evidence.sqlite3"))?;
+            let profile = Frozen::PROFILE;
+            for (i, source) in [
+                include_str!("001-capture.sql"),
+                include_str!("002-publication.sql"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let lf = source.replace("\r\n", "\n");
+                db.execute_batch(&lf.replace('\n', newline))?;
+                db.execute(
+                    "INSERT INTO migrations VALUES(?,?)",
+                    params![i as i64 + 1, digest(lf.as_bytes())],
+                )?;
+            }
+            db.execute(
+                "INSERT INTO profile VALUES(1,?,?,?,?)",
+                params![
+                    profile.extractor,
+                    profile.rule,
+                    profile.parameters,
+                    profile.mode
+                ],
+            )?;
+            db.pragma_update(None, "user_version", 2)?;
+            drop(db);
+            assert!(SqliteStore::open(dir, Frozen).is_ok(), "{newline:?}");
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn indeterminate_polar_distance_keeps_both_search_origins() -> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Frozen)?;
+        let schedule = case_a::pilot();
+        for (id, index, from, to) in [
+            ("position", 1, "0.4177", "90"),
+            ("cone", 2, "0.4177", "90"),
+            (
+                "history",
+                3,
+                "0.4184451",
+                "89.999999999999999999999999999999999",
+            ),
+        ] {
+            let bytes = std::str::from_utf8(schedule[index].bytes)?.replace(from, to);
+            store.capture(
+                id,
+                &Delivery {
+                    bytes: bytes.as_bytes(),
+                    ..schedule[index].clone()
+                },
+                Retention::Local,
+            )?;
+        }
+        let handle = store.resume()?.ok_or("no revision after polar search")?;
+        let run = store.published_run(&handle)?;
+        assert!(
+            run["candidates"][0]["limits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|limit| limit == "separation-unavailable")
+        );
+        assert_eq!(
+            scalar(
+                &store.db,
+                "SELECT count(*) FROM evidence WHERE (operation='position' AND role='Position')
+          OR (operation='cone' AND role='Cone') OR (operation='history' AND role='Measurement')"
+            )?,
+            3
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn matching_work_is_bounded_even_for_short_individual_keys() -> TestResult {
+    with_scratch(|dir| {
+        let pipeline = Interleaved {
+            path: dir,
+            action: Cell::new(None),
+        };
+        let mut store = SqliteStore::open(dir, pipeline)?;
+        let mut inputs = case_a::pilot().into_iter().skip(1);
+        let position = inputs.next().ok_or("missing position")?;
+        let cone = inputs.next().ok_or("missing cone")?;
+        let mut report: Value = serde_json::from_slice(position.bytes)?;
+        report["positions"] = Value::Array(vec![report["positions"][0].take(); 256]);
+        let bytes = serde_json::to_vec(&report)?;
+        store.capture(
+            "origin",
+            &Delivery {
+                bytes: &bytes,
+                ..position
+            },
+            Retention::Local,
+        )?;
+        let old = store
+            .resume()?
+            .ok_or("no revision after initial publication")?;
+        // Both ready replies are in the failed batch. An in-flight evaluation
+        // of just the first one cannot make the rejected work visible again.
+        store.capture("first", &cone, Retention::Local)?;
+        store.pipeline.action.set(Some(Interruption::OversizedCone));
+        assert_eq!(store.resume()?.as_ref(), Some(&old));
+        assert_eq!(
+            store.status("first")?,
+            Status::Rejected("EvaluationTooLarge".into())
+        );
+        assert_eq!(
+            store.status("excess")?,
+            Status::Rejected("EvaluationTooLarge".into())
+        );
+        store.capture("small", &cone, Retention::Local)?;
+        assert_ne!(store.resume()?, Some(old));
+        Ok(())
+    })
+}
+
+#[test]
+fn repeated_event_and_request_bytes_are_bounded_before_publication() -> TestResult {
+    // At 64 KiB x 256 paths the repeated field alone reaches the entire
+    // 16 MiB budget. Keep this regression small even if the guard breaks.
+    for repeated_event in [true, false] {
+        with_scratch(|dir| {
+            let mut store = SqliteStore::open(dir, Frozen)?;
+            let mut schedule = case_a::pilot().into_iter().skip(1);
+            let position = schedule.next().ok_or("missing position")?;
+            let mut reply = schedule.next().ok_or("missing cone")?;
+            let measurement = schedule.next().ok_or("missing history")?;
+            let mut report: Value = serde_json::from_slice(position.bytes)?;
+            let mut cone: Value = serde_json::from_slice(reply.bytes)?;
+            let mut history: Value = serde_json::from_slice(measurement.bytes)?;
+            let key = "x".repeat(64 * 1024);
+            if repeated_event {
+                report["event"] = Value::String(key);
+                let mut rows = vec![history["rows"][0].take(); 256];
+                for (i, row) in rows.iter_mut().enumerate() {
+                    row["i:candid"] = Value::from(i as u64);
+                }
+                history["rows"] = Value::Array(rows);
+            } else {
+                let origin = format!("GCN/44075/{key}");
+                report["positions"][0]["instrument"] = Value::String(key);
+                cone["origin"] = Value::String(origin.clone());
+                reply.request = Request::Cone(origin);
+            }
+            let bytes = serde_json::to_vec(&report)?;
+            store.capture(
+                "origin",
+                &Delivery {
+                    bytes: &bytes,
+                    ..position
+                },
+                Retention::Local,
+            )?;
+            let small_reply = serde_json::to_vec(&cone)?;
+            reply.bytes = &small_reply;
+            if repeated_event {
+                store.capture("cone", &reply, Retention::Local)?;
+            }
+            let old = store
+                .resume()?
+                .ok_or("no revision after initial publication")?;
+            let mut delivery = if repeated_event {
+                measurement
+            } else {
+                cone["objects"] =
+                    Value::Array((0..256).map(|id| Value::String(id.to_string())).collect());
+                reply
+            };
+            let large = serde_json::to_vec(if repeated_event { &history } else { &cone })?;
+            let small = delivery.bytes;
+            delivery.bytes = &large;
+            store.capture("excess", &delivery, Retention::Local)?;
+            assert_eq!(store.resume()?.as_ref(), Some(&old));
+            drop(store);
+            let mut store = SqliteStore::open(dir, Frozen)?;
+            assert_eq!(store.resume()?.as_ref(), Some(&old));
+            assert_eq!(
+                store.status("excess")?,
+                Status::Rejected("EvaluationTooLarge".into())
+            );
+            let before = store.published_run(&old)?;
+            assert!(before["candidates"].as_array().unwrap().is_empty());
+            delivery.bytes = small;
+            store.capture("small", &delivery, Retention::Local)?;
+            let next = store.resume()?.ok_or("no revision after smaller retry")?;
+            assert_ne!(next, old);
+            assert_eq!(store.published_run(&old)?, before);
+            let field = if repeated_event {
+                "candidates"
+            } else {
+                "histories"
+            };
+            assert_eq!(
+                store.published_run(&next)?[field].as_array().unwrap().len(),
+                1
+            );
+            Ok(())
+        })?;
+    }
+    Ok(())
+}

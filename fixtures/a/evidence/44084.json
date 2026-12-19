@@ -1,0 +1,20 @@
+{
+  "circularId": 44084,
+  "publishedAt": "2026-03-22T23:06:20.415Z",
+  "event": "EP260321a",
+  "paragraph": "Optical identification and photometry",
+  "paraphrase": "ZTF26aaonmha was proposed as a candidate. On March 22 the 07:35:25 UTC g measurement was 19.7 ± 0.2 mag. The 07:12:13 r exposure had a limit of 19.6 mag. The artefact caution concerns Rubin.",
+  "positions": [],
+  "mention": {
+    "objectId": "ZTF26aaonmha",
+    "roundedUtc": "2026-03-22T07:35:25Z",
+    "band": "g",
+    "mag": 19.7,
+    "sigmaMag": 0.2,
+    "limit": {
+      "band": "r",
+      "mag": 19.6,
+      "observedAt": "2026-03-22T07:12:13Z"
+    }
+  }
+}

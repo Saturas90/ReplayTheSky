@@ -382,6 +382,30 @@ main {
 #credit:empty {
   display: none;
 }
+#mapKey {
+  display: contents;
+}
+#map.local:not(.allSky) #mapKey {
+  position: absolute;
+  inset: auto 14px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  pointer-events: none;
+}
+#map.local #mapKey > :is(#legend, #credit) {
+  position: static;
+}
+#map.local #legend {
+  flex-wrap: wrap;
+  column-gap: 12px;
+  row-gap: 4px;
+}
+#map.local #legend:empty {
+  display: none;
+}
 .symbol {
   width: 15px;
   height: 15px;
@@ -513,20 +537,88 @@ main {
     100% 100%;
   background-position: center;
 }
-.errorRing {
+.fieldGeometry {
   position: absolute;
-  transform: translate(-50%, -50%);
-  border: 2px dashed #d2a4ff;
-  border-radius: 100%;
+  inset: 0;
+}
+.errorRing,
+.fieldErrorKey,
+.fieldComparisonRing,
+.fieldComparisonKey {
+  fill: none;
+  stroke: #d2a4ff;
+  stroke-width: 2;
+  stroke-dasharray: 6 5;
+}
+.fieldComparisonRing,
+.fieldComparisonKey {
+  stroke: #f4d878;
+  stroke-dasharray: none;
+}
+.fieldLayerDot {
+  fill: #f4d878;
+}
+.fieldCandidateDot {
+  fill: #7ef9ce;
+}
+.fieldCentreKey {
+  stroke: #fff;
+}
+#fieldControls {
+  --field-controls-top: 79px;
+  position: absolute;
+  top: var(--field-controls-top);
+  right: 4%;
+  color: var(--text);
+  background: #101725f5;
+  border: 1px solid #586780;
+  border-radius: 9px;
+  pointer-events: auto;
+  touch-action: pan-y;
+  font-size: 14px;
+  max-width: min(76%, 310px);
+  max-height: calc(100% - var(--field-controls-top) - 6px);
+  overflow: auto;
+}
+#fieldControls summary {
+  padding: 12px;
+  min-height: 44px;
+  cursor: pointer;
+}
+#fieldOptions {
+  display: grid;
+  padding: 0 12px 8px;
+}
+#fieldOptions label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+}
+#fieldOptions select,
+#fieldOptions button {
+  color: inherit;
+  background: #1c2940;
+  min-height: 44px;
+  border-radius: 6px;
+}
+.sheetInside > [data-act='field'] {
+  min-height: 44px;
+}
+#map.local .tower button {
+  width: 44px;
+  height: 44px;
+}
+#fieldScale:not([hidden]) {
+  display: grid;
+  justify-items: center;
+  font-size: 14px;
+  white-space: nowrap;
 }
 .scale {
-  position: absolute;
-  right: 5%;
-  bottom: 16%;
-  font-size: 14px;
-  border: 1px solid;
+  height: 6px;
+  border: 1px solid currentColor;
   border-top: 0;
-  text-align: center;
 }
 .marker.fieldObs {
   z-index: 3;
@@ -742,6 +834,47 @@ dd {
 .sources button {
   color: var(--mint);
 }
+.archiveNote,
+.assessment {
+  display: block;
+  color: var(--soft);
+  font-size: 13px;
+  line-height: 1.4;
+  margin: 4px 0 0;
+}
+.assessment {
+  color: var(--mint);
+  margin: 0 0 4px;
+}
+@media (min-width: 1001px) {
+  .sheetInside:has(.archiveNote) {
+    padding-bottom: 5px;
+  }
+  .sheetInside:has(.assessment) .strip {
+    margin: 8px 0;
+  }
+  .sheetInside:has(.assessment) .origin {
+    margin-bottom: 8px;
+  }
+}
+@media (min-width: 1001px) and (min-height: 821px) {
+  .sheetInside .field {
+    height: clamp(135px, min(21dvh, 13.3vw), 215px);
+  }
+  .sheetInside:has(.assessment) .field {
+    height: clamp(135px, min(18dvh, 13vw), 205px);
+  }
+  .sheetInside:has(.assessment) .thumb {
+    width: min(100%, 12.5dvh);
+  }
+}
+.choices [data-point] {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.imageReceipt:empty {
+  display: none;
+}
 .follow,
 .empty {
   color: var(--soft);
@@ -760,6 +893,65 @@ footer {
   border-top: 1px solid #576884;
   z-index: 5;
   padding: 0 var(--gutter) env(safe-area-inset-bottom);
+}
+body:has(#chronology:not([hidden])) {
+  --controls: 45px;
+  grid-template-rows: var(--header) minmax(0, 1fr) calc(
+      var(--footer) + var(--controls) + env(safe-area-inset-bottom)
+    );
+}
+footer:has(#chronology:not([hidden])) {
+  padding-bottom: calc(var(--controls) + env(safe-area-inset-bottom));
+}
+#chronology {
+  position: absolute;
+  inset: auto var(--gutter) env(safe-area-inset-bottom);
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+#chronology button,
+#chronology [role='group'] {
+  display: inline-flex;
+  align-items: center;
+}
+#chronology button {
+  height: 44px;
+  padding: 0 10px;
+}
+#chronology [aria-pressed='true'] {
+  box-shadow: inset 0 -3px var(--mint);
+  color: var(--mint);
+}
+#chronology [data-act='skip'] {
+  color: var(--gold);
+}
+#fixedCutoff {
+  margin-left: auto;
+  color: var(--mint);
+}
+@media (max-width: 720px) and (min-height: 571px) {
+  body:has(#fixedCutoff:not([hidden])) {
+    --controls: 68px;
+  }
+  #chronology {
+    flex-wrap: wrap;
+    gap: 0;
+    font-size: 12px;
+  }
+  #chronology button {
+    padding: 0 5px;
+  }
+  #elapsed {
+    margin-left: auto;
+  }
+  #fixedCutoff {
+    width: 100%;
+    height: 23px;
+    text-align: center;
+  }
 }
 #transport {
   display: flex;
@@ -817,6 +1009,11 @@ footer {
 }
 #clock {
   font-weight: 640;
+}
+#delivery {
+  display: block;
+  color: var(--mint);
+  font-size: 13px;
 }
 #demo {
   display: flex;
@@ -940,7 +1137,8 @@ footer {
   bottom: 22px;
   left: 50%;
   transform: translateX(calc(-50% + var(--shift)));
-  padding: 3px 1px;
+  line-height: 1;
+  padding: 1px;
 }
 #milestones {
   pointer-events: none;
@@ -949,7 +1147,7 @@ footer {
   pointer-events: auto;
 }
 .milestone.row1 span {
-  bottom: 40px;
+  bottom: 42px;
 }
 .milestone:before {
   height: 22px;
@@ -1197,9 +1395,25 @@ article button {
     left: auto;
     right: 10px;
   }
+  main:has(aside.expanded) #map.local .tower {
+    top: 58px;
+    flex-direction: row;
+  }
+  main:has(aside.expanded) #map.local .tower button + button {
+    border-top: 0;
+    border-left: 1px solid var(--rule);
+  }
   main:has(aside.expanded) #tools .layer,
-  main:has(aside.expanded) #whole {
+  main:has(aside.expanded) #whole,
+  main:has(aside.expanded) #map.local #atlasButton {
     top: 8px;
+  }
+  main:has(aside.expanded) #fieldControls {
+    --field-controls-top: 58px;
+    left: 14px;
+    right: auto;
+    max-width: min(calc(100% - 166px), 310px);
+    max-height: calc(100% - var(--field-controls-top) - 34px);
   }
   main:has(aside.expanded) #legend,
   main:has(aside.expanded) .tag,
@@ -1307,6 +1521,11 @@ article button {
   .sheetInside {
     scroll-margin: 56px;
   }
+  .sources button,
+  article button {
+    min-width: 44px;
+    min-height: 44px;
+  }
   #demo {
     margin: 0;
   }
@@ -1394,7 +1613,7 @@ article button {
   }
   #buttons button {
     height: 44px;
-    width: 39px;
+    width: 44px;
   }
   #buttons [data-act='play'] {
     width: 45px;

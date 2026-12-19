@@ -10,14 +10,7 @@ function deny() {
   throw new Error('Network disabled for the offline probe')
 }
 
-net.connect = net.Socket.prototype.connect = deny
-net.createConnection = function (target) {
-  // tsx looks for its parent's local IPC pipe even under node --import.
-  // Deny the pipe too, but do not count it as a network connection.
-  const localPrefix = process.platform === 'win32' ? '\\\\?\\pipe\\' : '/'
-  if (typeof target === 'string' && target.startsWith(localPrefix)) throw new Error('IPC disabled')
-  return deny()
-}
+net.connect = net.createConnection = net.Socket.prototype.connect = deny
 process.getBuiltinModule('node:tls').connect = deny
 udp.connect = udp.send = udp.sendto = deny
 for (const api of [process.getBuiltinModule('node:http'), process.getBuiltinModule('node:https')]) {
