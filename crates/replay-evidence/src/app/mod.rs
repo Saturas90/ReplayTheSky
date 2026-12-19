@@ -1,6 +1,8 @@
 //! The storage boundary for one local dataset. Only the application owns the
 //! choice of extractor, rules and parameters. Operation IDs are stable across
 //! retries of one capture, but a fresh delivery always gets a new ID.
+pub mod sync;
+
 use crate::core::{Delivery, Request, UtcTime};
 use serde_json::Value;
 use std::collections::BTreeSet;

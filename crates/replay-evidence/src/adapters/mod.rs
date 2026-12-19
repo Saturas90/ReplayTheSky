@@ -2,7 +2,9 @@
 //! from original Circular JSON and never parses a provider response.
 pub mod case_a;
 pub mod circulars;
+pub mod fink;
 mod frozen;
+mod json;
 pub mod sqlite;
 
 use crate::core::*;
@@ -234,6 +236,15 @@ fn circular(input: ReportInput, requested: &str, received: UtcTime) -> Result<Ci
     })
 }
 
+fn ztf_band(filter: u32) -> Option<&'static str> {
+    match filter {
+        1 => Some("g"),
+        2 => Some("r"),
+        3 => Some("i"),
+        _ => None,
+    }
+}
+
 fn detection(row: RawDetection, requested: &str, received: UtcTime) -> Result<Detection, String> {
     validate(row.object_id == requested, "i:objectId")?;
     validate(
@@ -254,12 +265,7 @@ fn detection(row: RawDetection, requested: &str, received: UtcTime) -> Result<De
         ra_deg: row.ra,
         dec_deg: row.dec,
         filter_id: row.fid,
-        band: match row.fid {
-            1 => Some("g"),
-            2 => Some("r"),
-            3 => Some("i"),
-            _ => None,
-        },
+        band: ztf_band(row.fid),
         mag: row.mag,
         sigma_mag: row.sigma,
         positive_difference: row.positive,

@@ -4,6 +4,8 @@ pub mod case_b;
 mod decode;
 mod grammar;
 mod reconciliation;
+pub(crate) use super::json::MAX_ID;
+pub(super) use grammar::object as ztf_object;
 pub use reconciliation::Reconciled;
 pub(crate) use reconciliation::reconcile;
 
@@ -22,7 +24,6 @@ pub struct Circulars;
 
 // This reserved request scope cannot coincide with a decimal document number.
 pub(crate) const LOCAL_FILE: &str = "local-file";
-pub(crate) const MAX_ID: usize = 128;
 
 pub struct ImportResult {
     pub receipt: String,

@@ -24,16 +24,16 @@ fn catalog(db: &Connection) -> Result<Vec<Entry>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn check(db: &Connection, version: usize, profile: &Profile) -> Result<()> {
+fn check(db: &Connection, migrations: &[&str], profile: &Profile) -> Result<()> {
     // A matching ledger alone cannot detect an altered index, column or trigger.
     let reference = Connection::open_in_memory()?;
-    for migration in &MIGRATIONS[..version] {
+    for migration in migrations {
         reference.execute_batch(migration)?;
     }
     if catalog(db)? != catalog(&reference)? {
         return Err(StoreError::SchemaDrift);
     }
-    if version == 0 {
+    if migrations.is_empty() {
         return Ok(());
     }
     let mut ledger = db.prepare("SELECT version, sha256 FROM migrations ORDER BY version")?;
@@ -42,7 +42,7 @@ fn check(db: &Connection, version: usize, profile: &Profile) -> Result<()> {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let expected = MIGRATIONS[..version]
+    let expected = migrations
         .iter()
         .enumerate()
         .map(|(i, sql)| (i as i64 + 1, checksum(sql)));
@@ -72,6 +72,42 @@ fn checksum(sql: &str) -> String {
 }
 
 pub(super) fn open(path: &Path, profile: &Profile, target: usize) -> Result<Connection> {
+    open_with(path, profile, &MIGRATIONS[..target])
+}
+
+/// A saved lookup must never create, initialize or migrate a database.
+pub(super) fn existing(path: &Path, profile: &Profile, migrations: &[&str]) -> Result<Connection> {
+    if !path.is_file() {
+        return Err(StoreError::UnknownRevision);
+    }
+    let db = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+    if db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))?
+        != migrations.len() as i64
+    {
+        return Err(StoreError::SchemaDrift);
+    }
+    check(&db, migrations, profile)?;
+    integrity(&db)?;
+    Ok(db)
+}
+
+fn integrity(db: &Connection) -> Result<()> {
+    if db.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))? != "ok"
+        || db.prepare("PRAGMA foreign_key_check")?.exists([])?
+    {
+        return Err(StoreError::Database);
+    }
+    Ok(())
+}
+
+pub(super) fn open_with(path: &Path, profile: &Profile, migrations: &[&str]) -> Result<Connection> {
+    let target = migrations.len();
     let mut db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -93,8 +129,8 @@ pub(super) fn open(path: &Path, profile: &Profile, target: usize) -> Result<Conn
         return Err(StoreError::SchemaDrift);
     }
     let version = version as usize;
-    check(&tx, version, profile)?;
-    for (index, sql) in MIGRATIONS.iter().enumerate().take(target).skip(version) {
+    check(&tx, &migrations[..version], profile)?;
+    for (index, sql) in migrations.iter().enumerate().skip(version) {
         tx.execute_batch(sql)?;
         #[cfg(test)]
         super::tests::checkpoint("mid-migration");
@@ -116,13 +152,9 @@ pub(super) fn open(path: &Path, profile: &Profile, target: usize) -> Result<Conn
         tx.pragma_update(None, "user_version", index as i64 + 1)?;
     }
     if version != target {
-        check(&tx, target, profile)?;
+        check(&tx, migrations, profile)?;
     }
-    if tx.query_row("PRAGMA integrity_check", [], |row| row.get::<_, String>(0))? != "ok"
-        || tx.prepare("PRAGMA foreign_key_check")?.exists([])?
-    {
-        return Err(StoreError::Database);
-    }
+    integrity(&tx)?;
     tx.commit()?;
     Ok(db)
 }

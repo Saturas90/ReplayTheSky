@@ -3,7 +3,7 @@ import { chromium, expect } from '@playwright/test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { appendFile, mkdtemp, rm, unlink, writeFile } from 'node:fs/promises'
+import { appendFile, mkdtemp, readdir, rm, unlink, writeFile } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -35,8 +35,12 @@ async function importFile(page, data) {
   })
 }
 
-async function start(dir, port = '0') {
-  const child = workspace(process.env.CARGO_TARGET_DIR ?? 'target', ['--test-store', dir, port])
+async function start(dir, port = '0', scripted = false) {
+  const child = workspace(process.env.CARGO_TARGET_DIR ?? 'target', [
+    scripted ? '--test-fink' : '--test-store',
+    dir,
+    port,
+  ])
   const lines = createInterface({ input: child.stdout })
   try {
     for await (const line of lines) {
@@ -72,6 +76,14 @@ async function boundaries({ origin, port }) {
   const size = 'Content-Length: 2'
   const valid = [host, from, auth, json, size]
   for (const [status, target, headers, method = 'POST'] of [
+    [403, '/api/fink', [host, auth, json, size]],
+    [403, '/api/fink', [host, from, json, size]],
+    [403, '/api/fink', [...valid, 'Sec-Fetch-Site: same-site']],
+    [403, '/api/fink', [...valid, host]],
+    [405, '/api/fink', [host], 'GET'],
+    [404, '/api/fink?url=https://invalid.example/', valid],
+    [404, '/api/fink/../../secrets', [host], 'GET'],
+    [413, '/api/fink', [host, from, auth, json, 'Content-Length: 1025']],
     [403, '/api/import', [host, auth, json, size]],
     [403, '/api/import', ['Host: localhost:' + port, from, auth, json, size]],
     [403, '/api/import', [...valid, host]],
@@ -332,14 +344,285 @@ async function compare(page, width) {
   await expect(page.getByText(/withdrawn/)).toHaveCount(0)
 }
 
-async function exercise(browser, width, height, comparison = false) {
+async function lookups(page, width, dir, origin) {
+  const ids = ['3367316265315015017', '3367316265315015018']
+  assert.equal(Number(ids[0]), Number(ids[1]))
+  const panel = page.getByRole('region', { name: 'Fink lookup' })
+  const writes = []
+  page.on('request', (req) => {
+    if (req.url() === origin + '/api/fink' && req.method() === 'POST')
+      writes.push(req.postDataJSON().operation)
+  })
+  await importFile(page, { ...sample, body: 'EP260321a: ' + sample.body })
+  await page.getByRole('link', { name: /44075.*EP260321a/ }).click()
+  await expect(panel).toContainText('Synthetic')
+  const reportUrl = page.url()
+  const selected = new URLSearchParams(new URL(reportUrl).hash.slice(1))
+  const revision = selected.get('revision')
+  const report = selected.get('report')
+  const path = origin + '/api/fink/' + revision + '/' + report + '/'
+  const token = (await fetch(origin + '/api/events')).headers.get('x-import-token')
+  const post = async (overrides) => {
+    const reply = await fetch(origin + '/api/fink', {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Import-Token': token },
+      body: JSON.stringify({
+        revision,
+        report,
+        mode: 'synthetic',
+        retain: true,
+        operation: 'refresh',
+        ...overrides,
+      }),
+    })
+    assert.equal(reply.headers.has('x-import-token'), false)
+    assert.equal(await reply.text(), '')
+    return reply.status
+  }
+  for (const field of [
+    { retain: false },
+    { mode: 'live' },
+    { url: 'https://invalid.example/' },
+    { operation: { retry: '../private' } },
+    { report: '?secret=hidden' },
+  ])
+    assert.equal(await post(field), 400)
+  assert.equal((await fetch(path + 'latest')).status, 404)
+  assert.ok(!(await readdir(dir)).includes('fink.sqlite3'))
+  if (width === 1280) {
+    // Test the live retention prompt without a live transport. The server
+    // still rejects live commands even if the client ignores the checkbox.
+    const url = origin + '/api/events/' + revision
+    const response = await fetch(url)
+    const events = await response.json()
+    await page.route(
+      url,
+      (route) =>
+        route.fulfill({ json: { ...events, finkMode: 'live' }, headers: { 'X-Import-Token': token } }),
+      { times: 1 },
+    )
+    await page.reload()
+    await button(page, 'Refresh').click()
+    await expect(panel.getByRole('checkbox')).toBeFocused()
+    assert.deepEqual(writes, [])
+    await page.reload()
+    await expect(panel).toContainText('Synthetic')
+  }
+  await button(page, 'Refresh').click()
+  await expect(panel).toContainText('Empty cone')
+  await expect(panel).toContainText('04:35:00 UTC')
+  const empty = page.url()
+  const view = async (url) => {
+    const params = new URLSearchParams(new URL(url).hash.slice(1))
+    const api =
+      origin +
+      '/api/fink/' +
+      params.get('revision') +
+      '/' +
+      params.get('report') +
+      '/' +
+      params.get('fink')
+    const reply = await fetch(api)
+    assert.equal(reply.status, 200)
+    assert.equal(reply.headers.has('x-import-token'), false)
+    const data = await reply.json()
+    assert.equal(data.mode, 'synthetic')
+    assert.equal(data.handle, params.get('fink'))
+    assert.equal(data.evaluation.scope.reportSha256, params.get('report'))
+    return data
+  }
+  const before = await view(empty)
+  assert.equal(before.attempts.length, 1)
+  assert.equal(before.attempts[0].outcome, 'empty')
+  assert.deepEqual(before.evaluation.spatial, [])
+  await button(page, 'Refresh').focus()
+  await page.keyboard.press('Enter')
+  await expect(panel).toContainText('1 positional candidate')
+  await expect(panel).toContainText('08:00:00 UTC')
+  await expect(panel).toContainText('ZTFtest')
+  await expect(panel).not.toContainText('44084')
+  const found = page.url()
+  const after = await view(found)
+  assert.notEqual(after.refresh, before.refresh)
+  assert.deepEqual(
+    after.attempts.map((a) => a.query),
+    [before.attempts[0].query, { history: 'ZTFtest' }],
+  )
+  assert.equal(after.evaluation.spatial[0].candidate, true)
+  await screenshot(page, 'position', width, '0013')
+  if (width === 1280) {
+    // Exercise the live age indicator on the same saved offline data.
+    // Returning to a visible tab can follow a clock jump while suspended.
+    const url = origin + '/api/events/' + revision
+    const events = await (await fetch(url)).json()
+    await page.route(
+      url,
+      (route) =>
+        route.fulfill({
+          json: { ...events, finkMode: 'live' },
+          headers: { 'X-Import-Token': token },
+        }),
+      { times: 1 },
+    )
+    await page.route(
+      path + after.handle,
+      (route) =>
+        route.fulfill({
+          json: { ...after, mode: 'live' },
+        }),
+      { times: 1 },
+    )
+    const start = Date.parse(after.lastSuccessAt)
+    await page.clock.install({ time: new Date(start) })
+    await page.reload()
+    await expect(panel).toContainText('Less than an hour old')
+    await page.clock.setSystemTime(new Date(start + 24 * 3600000 - 30000))
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    const age = panel.getByText(/hour old| h old/)
+    const visible = await age.textContent()
+    await page.clock.fastForward(60000)
+    assert.deepEqual([visible, await age.textContent()], ['23 h old', 'Out of date · 24 h old'])
+    assert.deepEqual(writes, ['refresh', 'refresh'])
+  }
+  if (width === 390) {
+    // Even if a projection mistakenly includes old conclusions, the limit
+    // flag is authoritative. The received row must remain inspectable.
+    await page.route(
+      path + after.handle,
+      (route) => route.fulfill({ json: { ...after, assessmentLimited: true, progress: 'stopped' } }),
+      { times: 1 },
+    )
+    await page.reload()
+    await expect(panel).toContainText('Assessment limit reached')
+    await expect(panel).toContainText('Detection 123')
+    await expect(panel).not.toContainText(/positional candidate|\d+ accepted|\d+ repeated/i)
+  }
+  await page.goBack()
+  await expect(panel).toContainText('Empty cone')
+  assert.equal(page.url(), empty)
+  await expect(panel).not.toContainText('ZTFtest')
+  await expect(panel.getByRole('link', { name: /cutout/ })).toHaveCount(0)
+  assert.deepEqual(await view(empty), before)
+  await panel.getByRole('link', { name: 'Open last saved' }).click()
+  await expect(panel).toContainText('1 positional candidate')
+  assert.equal(page.url(), found)
+
+  await importFile(page, {
+    circularId: 9205,
+    format: 'text/plain',
+    subject: 'Named ZTF source · synthetic control',
+    body: 'ZTFnamed is a candidate. On 2026-03-22 at 07:35:25 UTC it measured g = 19.7 ± 0.2 mag.',
+  })
+  await page.getByRole('link', { name: /9205.*Named/ }).click()
+  await button(page, 'Refresh').click()
+  await expect(panel).toContainText('Attachment · Open')
+  await expect(panel).toContainText('History page pending')
+  await expect(panel).toContainText('Request timed out · Page 2')
+  await expect(panel).toContainText(ids[0])
+  await expect(panel).not.toContainText(ids[1])
+  const partial = page.url()
+  const first = await view(partial)
+  assert.equal(first.evaluation.requests[0].nextPage, 2)
+  assert.equal((await fetch(path + first.handle)).status, 404)
+  await screenshot(page, 'partial', width, '0013')
+  await button(page, 'Retry').click()
+  await expect(panel).toContainText('Attachment · Ambiguous')
+  const complete = await view(page.url())
+  assert.equal(complete.refresh, first.refresh)
+  const pages = complete.evaluation.requests[0].pages
+  assert.deepEqual(
+    pages.map((p) => p.detections[0].candid),
+    ids,
+  )
+  assert.deepEqual(
+    complete.attempts.map((a) => a.page),
+    [1, 2, 2],
+  )
+  const choose = panel.getByRole('combobox', { name: 'ZTF detections' })
+  const source = panel.getByRole('link', { name: /Fink science cutout/ })
+  for (const [index, id] of ids.entries()) {
+    await choose.selectOption({ index })
+    await expect(panel).toContainText('Detection ' + id)
+    await expect(source).toHaveAttribute(
+      'href',
+      'https://api.ztf.fink-portal.org/api/v1/cutouts?objectId=ZTFnamed&candid=' + id + '&kind=Science',
+    )
+    assert.ok(page.url().endsWith('&candid=' + id))
+  }
+  const exact = page.url()
+  await page.reload()
+  await expect(choose).toHaveValue('1')
+  await expect(panel).toContainText('Detection ' + ids[1])
+  await screenshot(page, 'named', width, '0013')
+  await page.goBack()
+  await expect(panel).toContainText('Detection ' + ids[0])
+  assert.equal((await view(page.url())).handle, complete.handle)
+  await expect(choose).toHaveValue('0')
+  await expect(source).toHaveAttribute('href', new RegExp('candid=' + ids[0] + '&'))
+  await page.goto(partial)
+  await expect(panel).toContainText('Attachment · Open')
+  await expect(panel).not.toContainText(ids[1])
+  assert.deepEqual(writes, ['refresh', 'refresh', 'refresh', { retry: first.handle }])
+  if (width === 1280) {
+    await importFile(page, {
+      circularId: 9206,
+      format: 'text/plain',
+      subject: 'Different object',
+      body: 'ZTFother is a candidate.',
+    })
+    await page.getByRole('link', { name: /9206.*Different/ }).click()
+    await button(page, 'Refresh').click()
+    const earlier = panel.getByRole('link', { name: /Earlier evidence/ })
+    await expect(earlier).toBeVisible()
+    const a = page.url()
+    const witness = await earlier.getAttribute('href')
+    await earlier.click()
+    await expect(panel).toContainText('Attachment · Ambiguous')
+    await expect(choose).toHaveValue('1')
+    await expect(source).toHaveAttribute(
+      'href',
+      'https://api.ztf.fink-portal.org/api/v1/cutouts?objectId=ZTFnamed&candid=' +
+        ids[1] +
+        '&kind=Science',
+    )
+    assert.equal(page.url(), exact)
+    await page.goBack()
+    await expect(earlier).toBeVisible()
+    // The first page also has row zero. A mismatched ID or nonexistent
+    // receipt row must never open that earlier detection or its image.
+    for (const invalid of [witness.replace(ids[1], ids[0]), witness.replace('&row=0', '&row=1')]) {
+      await page.goto(origin + '/' + invalid)
+      await expect(page.getByRole('alert')).toContainText('Saved lookup unavailable')
+      await expect(source).toHaveCount(0)
+    }
+    await page.goto(a)
+    await expect(earlier).toBeVisible()
+    await button(page, 'Retry').click()
+    await expect(panel).toContainText('08:02:05 UTC')
+    const b = await view(page.url())
+    await button(page, 'Refresh').click()
+    await expect(panel).toContainText('Rate limited')
+    await page.goto(a)
+    await expect(earlier).toBeVisible()
+    await button(page, 'Retry').click()
+    await expect(panel).toContainText('08:02:05 UTC')
+    assert.deepEqual(await view(page.url()), b)
+    await expect(page.getByRole('status')).toContainText('Please wait until 2026-03-22 08:05:00 UTC')
+    await page.reload()
+    await expect(panel).toContainText('08:02:05 UTC')
+    await expect(page.locator('body')).not.toContainText('08:05:00 UTC')
+  }
+  return { empty, exact, second: ids[1] }
+}
+
+async function exercise(browser, width, height, comparison = false, scripted = false) {
   const dir = await mkdtemp(join(tmpdir(), 'replay-workspace-'))
   let server
   let context
   try {
-    server = await start(dir)
+    server = await start(dir, '0', scripted)
     const { origin, port } = server
-    const oldToken = width === 1280 && !comparison ? await boundaries(server) : undefined
+    const oldToken = width === 1280 && !comparison && !scripted ? await boundaries(server) : undefined
     context = await browser.newContext({
       viewport: { width, height },
       hasTouch: width === 390,
@@ -360,6 +643,21 @@ async function exercise(browser, width, height, comparison = false) {
     const page = await context.newPage()
     page.on('pageerror', () => errors.push('Page error'))
     await page.goto(origin)
+    if (scripted) {
+      const { empty, exact, second } = await lookups(page, width, dir, origin)
+      await server.stop()
+      server = undefined
+      server = await start(dir, port, true)
+      await page.goto(origin)
+      await page.goto(exact)
+      await expect(page.getByText('Detection ' + second)).toBeVisible()
+      await page.goto(empty)
+      await expect(page.getByText(/Empty cone/)).toBeVisible()
+      await expect(page.locator('body')).not.toContainText(second)
+      assert.deepEqual(errors, [])
+      console.log('Passed Fink refresh, retry, exact IDs and saved results at ' + width + '×' + height)
+      return
+    }
     if (comparison) {
       await compare(page, width)
       assert.deepEqual(errors, [])
@@ -502,6 +800,8 @@ async function exercise(browser, width, height, comparison = false) {
 await oversizedRestart()
 const browser = await chromium.launch()
 try {
+  await exercise(browser, 1280, 800, false, true)
+  await exercise(browser, 390, 844, false, true)
   await exercise(browser, 1280, 800, true)
   await exercise(browser, 390, 844, true)
   await exercise(browser, 1280, 800)

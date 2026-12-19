@@ -1,0 +1,264 @@
+//! The supplemental journal has its own checked schema. It holds no mutable
+//! pointer in the Circular store. A source publication stays immutable.
+mod event;
+mod receipts;
+mod witnesses;
+
+use super::{Circulars, SqliteStore, digest, files, nonce, schema, timestamp};
+use crate::adapters::fink;
+use crate::app::{Profile, Result, StoreError, sync::*};
+use crate::core::{
+    UtcTime,
+    lookup::{Lookup, Measurement, ObjectId, Page, PageState, Plan, Synthetic},
+};
+use event::Stored;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::path::PathBuf;
+use std::time::Duration;
+
+const PROFILE: Profile = Profile {
+    extractor: "fink-ztf-rest-1",
+    rule: "point-1",
+    parameters: r#"{"provider":"Fink","namespace":"ZTF","representation":"v1-json-1"}"#,
+    mode: "selected-report-received-1",
+};
+
+/// One eligible report in the supplied publication. The immutable request
+/// plan is safe to use after releasing the workspace's Circular store lock.
+pub struct Fink {
+    db: Connection,
+    dir: PathBuf,
+    lock_path: PathBuf,
+    revision: String,
+    mode: Mode,
+    plan: Plan,
+}
+
+impl SqliteStore<Circulars> {
+    pub fn fink(&self, revision: &str, report_sha256: &str, mode: Mode) -> Result<Fink> {
+        self.open_fink(revision, report_sha256, mode, schema::open_with)
+    }
+
+    /// Resolve a saved view without opening a writable database. Only an
+    /// explicit request for the most recent receipt omits the handle.
+    pub fn saved_fink(
+        &self,
+        revision: &str,
+        report_sha256: &str,
+        mode: Mode,
+        handle: Option<&str>,
+    ) -> Result<Snapshot> {
+        let journal = self.open_fink(revision, report_sha256, mode, schema::existing)?;
+        match handle {
+            Some(id) => journal.read(id),
+            None => journal.latest()?.ok_or(StoreError::UnknownRevision),
+        }
+    }
+
+    fn open_fink(
+        &self,
+        revision: &str,
+        report_sha256: &str,
+        mode: Mode,
+        open: fn(&std::path::Path, &Profile, &[&str]) -> Result<Connection>,
+    ) -> Result<Fink> {
+        let cutoff: String = self
+            .db
+            .query_row(
+                "SELECT cutoff FROM revisions WHERE handle=?",
+                [revision],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or(StoreError::UnknownRevision)?;
+        let view = self.reconciled_cases(
+            revision,
+            cutoff.parse().map_err(|_| StoreError::InvalidRecord)?,
+        )?;
+        let plan = fink::plan(&view, report_sha256)?;
+        if plan.seeds.is_empty() {
+            return Err(StoreError::InvalidOperation);
+        }
+        let root = self.dir.parent().ok_or(StoreError::Filesystem)?;
+        let db = open(
+            &root.join("fink.sqlite3"),
+            &PROFILE,
+            &[include_str!("001-fink.sql")],
+        )?;
+        Ok(Fink {
+            db,
+            dir: self.dir.clone(),
+            lock_path: root.join("fink.lock"),
+            revision: revision.into(),
+            mode,
+            plan,
+        })
+    }
+}
+
+impl Fink {
+    /// Each explicit refresh gets a new identity, including an empty reply.
+    pub fn refresh(&mut self, source: &mut impl Transport) -> Result<Snapshot> {
+        let _writer = self.writer()?;
+        let at = source.now();
+        if at < self.plan.scope.report_cutoff {
+            return Err(StoreError::InvalidOperation);
+        }
+        let run = self.begin(at)?;
+        self.execute(run, source)
+    }
+
+    /// A retry from any saved handle resumes the same operation at its
+    /// furthest durable position. A finished operation performs no fetch.
+    pub fn retry(&mut self, handle: &str, source: &mut impl Transport) -> Result<Snapshot> {
+        let now = source.now();
+        if now < self.plan.scope.report_cutoff {
+            return Err(StoreError::InvalidOperation);
+        }
+        let _writer = self.writer()?;
+        let run = self.restore(handle, Some(now))?;
+        let mut snapshot = self.execute(run, source)?;
+        snapshot.retry_at = snapshot.retry_at.filter(|until| *until > now);
+        Ok(snapshot)
+    }
+
+    /// No implicit progress. A saved handle always ends at its own receipt.
+    pub fn read(&self, handle: &str) -> Result<Snapshot> {
+        self.snapshot(self.restore(handle, None)?)
+    }
+
+    pub fn latest(&self) -> Result<Option<Snapshot>> {
+        self.latest_handle()?
+            .map(|handle| self.read(&handle))
+            .transpose()
+    }
+
+    // One writer per workspace, including while waiting for the provider.
+    // The OS releases this lock after an abrupt exit. No SQL lock is held.
+    fn writer(&self) -> Result<File> {
+        if let Ok(meta) = std::fs::symlink_metadata(&self.lock_path)
+            && !meta.is_file()
+        {
+            return Err(StoreError::Filesystem);
+        }
+        let file = File::options()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&self.lock_path)?;
+        file.try_lock().map_err(|_| StoreError::InvalidOperation)?;
+        Ok(file)
+    }
+
+    fn execute(&self, mut run: Run, source: &mut impl Transport) -> Result<Snapshot> {
+        let mut batch = Batch::new();
+        while let Some((query, page)) = run.next(&self.plan)? {
+            let now = source.now();
+            if now < run.cutoff() {
+                return Err(StoreError::InvalidOperation);
+            }
+            if let Some(until) = self
+                .cooldown(now)?
+                .max(run.retry_at().filter(|at| *at > now))
+            {
+                // Only this attempted action sees an extended wait. Reads
+                // continue to report the deadline of their own snapshot.
+                let mut held = self.snapshot(run)?;
+                held.progress = Progress::Deferred;
+                held.retry_at = Some(until);
+                return Ok(held);
+            }
+            if !batch.admit(&query) {
+                break;
+            }
+            let event = self.fetch(&run, &query, page, now, source)?;
+            self.apply(&mut run, &event, query, page)?;
+            self.commit(&run, &event)?;
+            if run.failures() > 0 {
+                break;
+            }
+        }
+        self.snapshot(run)
+    }
+
+    fn commit(&self, run: &Run, event: &Stored) -> Result<()> {
+        let current = run.evaluate(&self.plan)?;
+        let done = run.progress(&current) == Progress::Complete;
+        let tx = self.db.unchecked_transaction()?;
+        self.publish(run, event, done)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn restore(&self, handle: &str, resume_at: Option<UtcTime>) -> Result<Run> {
+        let head = self.load(handle)?;
+        if !head.published() {
+            return Err(StoreError::UnknownRevision);
+        }
+        // Check the whole operation before even a pending receipt can be
+        // published. Trimming its suffix would let us repeat a later fetch.
+        let mut journal = self.journal(&head, resume_at)?.into_iter();
+        if journal.next().as_deref() != Some(&head.refresh) {
+            return Err(StoreError::Unavailable);
+        }
+        let first = self.load(&head.refresh)?;
+        if first.parent.is_some() || first.at()? < self.plan.scope.report_cutoff {
+            return Err(StoreError::Unavailable);
+        }
+        let mut run = Run {
+            assessment_limited: false,
+            previous_variants: vec![],
+            refresh: first.handle.clone(),
+            started_at: first.at()?,
+            blocked_until: first.retry()?,
+            pages: vec![],
+            attempts: vec![],
+            raw_bytes: 0,
+        };
+        first.check(&run, &self.plan)?;
+        for id in journal {
+            let event = self.load(&id)?;
+            let (query, page) = run.next(&self.plan)?.ok_or(StoreError::Unavailable)?;
+            self.apply(&mut run, &event, query, page)?;
+            if event.published() {
+                event.check(&run, &self.plan)?;
+            } else if resume_at.is_some() {
+                self.commit(&run, &event)?;
+            } else {
+                return Err(StoreError::Unavailable);
+            }
+        }
+        if resume_at.is_none() && run.handle() != handle {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(run)
+    }
+
+    fn snapshot(&self, run: Run) -> Result<Snapshot> {
+        let head = self.load(run.handle())?;
+        self.verify_witnesses(&run, &head)?;
+        let evaluation = run.evaluate(&self.plan)?;
+        let progress = run.progress(&evaluation);
+        let counts = run.counts(&evaluation);
+        let evaluation = serde_json::to_value(evaluation)?;
+        Ok(Snapshot {
+            revision: self.revision.clone(),
+            mode: self.mode,
+            started_at: run.started_at,
+            received_at: run.cutoff(),
+            last_success_at: head.last_success()?,
+            progress,
+            assessment_limited: run.assessment_limited,
+            retry_at: run.retry_at(),
+            handle: head.handle,
+            refresh: run.refresh,
+            attempts: run.attempts,
+            counts,
+            previous_variants: run.previous_variants,
+            evaluation,
+        })
+    }
+}

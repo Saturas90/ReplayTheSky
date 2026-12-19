@@ -1,27 +1,32 @@
-//! Persistent, offline GCN workspace. See scripts/workspace.mjs for the launcher.
+//! Local GCN workspace. Only an explicit lookup can contact Fink.
 #![forbid(unsafe_code)]
 
 #[path = "workspace/http.rs"]
 mod http;
+#[path = "workspace/lookups.rs"]
+mod lookups;
+#[path = "workspace/scripted.rs"]
+mod scripted;
 
 use http::{ASSETS, Action, Session, receive, reject, respond};
+use lookups::Provider;
 use replay_evidence::adapters::{
     circulars::{Circulars, Reconciled},
     sqlite::SqliteStore,
 };
+use replay_evidence::app::sync::Mode;
 use replay_evidence::app::{MAX_DATA_BYTES, Repository, Result, Status, StoreError};
-use replay_evidence::core::UtcTime;
 use serde_json::json;
 use std::fs::File;
 use std::io::{self, Read};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
 
 const JSON: &str = "application/json";
 
 struct Workspace {
+    provider: Provider,
     session: Session,
     assets: Vec<Vec<u8>>,
     store: Mutex<SqliteStore<Circulars>>,
@@ -30,6 +35,8 @@ struct Workspace {
 #[derive(serde::Serialize)]
 struct Snapshot {
     revision: String,
+    #[serde(rename = "finkMode")]
+    fink_mode: Mode,
     #[serde(flatten)]
     view: Reconciled,
 }
@@ -66,11 +73,15 @@ impl Workspace {
             .and_then(|at| at.parse().ok())
             .ok_or(StoreError::InvalidRecord)?;
         let view = store.reconciled_cases(&revision, cutoff)?;
-        Ok(serde_json::to_vec(&Snapshot { revision, view })?)
+        Ok(serde_json::to_vec(&Snapshot {
+            revision,
+            fink_mode: self.provider.mode(),
+            view,
+        })?)
     }
 
     fn import(&self, body: &[u8]) -> Result<(&'static str, Vec<u8>)> {
-        let received = UtcTime::from(SystemTime::now());
+        let received = self.provider.received()?;
         let result = self
             .store
             .lock()
@@ -121,20 +132,57 @@ impl Workspace {
                 Ok((status, data)) => respond(&mut stream, status, JSON, None, &data),
                 Err(_) => reject(&mut stream, "503 Service Unavailable"),
             },
+            Some(action) => {
+                let result = match action {
+                    Action::Fink(bytes) => self.update(&bytes),
+                    Action::Saved {
+                        revision,
+                        report,
+                        handle,
+                    } => self.saved(&revision, &report, &handle),
+                    _ => return reject(&mut stream, "400 Bad Request"),
+                };
+                match result {
+                    Ok(data) => respond(&mut stream, "200 OK", JSON, None, &data),
+                    Err(StoreError::InvalidRecord) => reject(&mut stream, "400 Bad Request"),
+                    Err(StoreError::UnknownRevision | StoreError::Unavailable) => {
+                        reject(&mut stream, "404 Not Found")
+                    }
+                    Err(StoreError::InvalidOperation) => reject(&mut stream, "409 Conflict"),
+                    Err(_) => reject(&mut stream, "503 Service Unavailable"),
+                }
+            }
         }
     }
 }
 
-fn settings(root: &Path) -> io::Result<(PathBuf, u16)> {
+fn settings(root: &Path) -> io::Result<(PathBuf, u16, Provider)> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     match args.as_slice() {
-        [] => Ok((root.join(".local/workspace"), 4173)),
-        [flag, dir, port] if flag == "--test-store" && Path::new(dir).is_absolute() => {
+        [] => Ok((root.join(".local/workspace"), 4173, Provider::Live)),
+        [flag, dir, port]
+            if (flag == "--test-store" || flag == "--test-fink")
+                && Path::new(dir).is_absolute() =>
+        {
             let port = port
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| io::Error::other("Invalid test port"))?;
-            Ok((dir.into(), port))
+            let provider = if flag == "--test-fink" {
+                let path = Path::new(dir).canonicalize()?;
+                if path.parent() != Some(std::env::temp_dir().canonicalize()?.as_path())
+                    || !path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| s.starts_with("replay-workspace-"))
+                {
+                    return Err(io::Error::other("Expected a disposable workspace"));
+                }
+                Provider::Test(Mutex::new(scripted::Script::new()?))
+            } else {
+                Provider::Offline
+            };
+            Ok((dir.into(), port, provider))
         }
         _ => Err(io::Error::other("Unexpected workspace arguments")),
     }
@@ -149,7 +197,7 @@ fn main() -> io::Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()?;
-    let (dir, port) = settings(&root)?;
+    let (dir, port, provider) = settings(&root)?;
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let host = listener.local_addr()?.to_string();
     let origin = format!("http://{host}");
@@ -171,6 +219,7 @@ fn main() -> io::Result<()> {
         Err(error) => return Err(io::Error::other(error)),
     }
     let workspace = Workspace {
+        provider,
         session: Session {
             host,
             origin,

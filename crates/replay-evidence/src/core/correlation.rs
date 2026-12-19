@@ -344,45 +344,10 @@ fn possibly_matches(mention: &Mention, row: &Detection) -> bool {
     // Case A's report uses magnitudes rounded to tenths. The fixture
     // measurements retain the provider photometry and uncertainty.
     row.sigma_mag.is_none_or(|sigma| {
-        let lower = row.mag.min(mention.mag);
-        let upper = row.mag.max(mention.mag);
-        decimal_sum_nonnegative([lower, -upper, sigma, mention.sigma_mag, 0.05])
+        let terms = [row.mag, mention.mag, sigma, mention.sigma_mag, 0.05];
+        terms.iter().all(|v| v.is_finite())
+            && super::decimal::overlap(terms.map(|v| v.to_string()).each_ref().map(String::as_str))
     })
-}
-
-/// Compare the shortest decimal spellings of normalized fixture values by
-/// adding their signed digits in columns. This retains an inclusive decimal
-/// boundary without extending either interval by a floating-point tolerance.
-fn decimal_sum_nonnegative(terms: [f64; 5]) -> bool {
-    if terms.iter().any(|term| !term.is_finite()) {
-        return false;
-    }
-    let spellings = terms.map(|term| term.abs().to_string());
-    let lengths = spellings.each_ref().map(|value| {
-        let (whole, fraction) = value.split_once('.').unwrap_or((value, ""));
-        (whole.len(), fraction.len())
-    });
-    let width = lengths
-        .iter()
-        .map(|length| length.0)
-        .max()
-        .unwrap_or_default();
-    let scale = lengths
-        .iter()
-        .map(|length| length.1)
-        .max()
-        .unwrap_or_default();
-    let mut columns = vec![0i16; width + scale + 1];
-    for (i, digits) in spellings.iter().enumerate() {
-        let sign = if terms[i].is_sign_negative() { -1 } else { 1 };
-        for (column, digit) in digits.bytes().filter(u8::is_ascii_digit).rev().enumerate() {
-            columns[scale - lengths[i].1 + column] += sign * i16::from(digit - b'0');
-        }
-    }
-    for i in 0..columns.len() - 1 {
-        columns[i + 1] += columns[i].div_euclid(10);
-    }
-    columns.last().is_some_and(|&carry| carry >= 0)
 }
 
 fn resolve_mention(

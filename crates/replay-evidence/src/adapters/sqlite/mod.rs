@@ -3,6 +3,8 @@
 mod facts;
 mod files;
 mod schema;
+mod sync;
+pub use sync::Fink;
 #[cfg(test)]
 mod tests;
 

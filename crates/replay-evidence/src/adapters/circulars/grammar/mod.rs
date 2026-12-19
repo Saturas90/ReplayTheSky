@@ -552,7 +552,7 @@ fn valid_prefix(prefix: &str, name: &str) -> bool {
     }
 }
 
-fn object(token: &str) -> bool {
+pub(in crate::adapters) fn object(token: &str) -> bool {
     token.strip_prefix("ZTF").is_some_and(|tail| {
         !tail.is_empty() && token.len() <= MAX_ID && tail.bytes().all(|c| c.is_ascii_alphanumeric())
     })

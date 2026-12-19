@@ -15,6 +15,19 @@ pub enum Action {
     Events(Option<String>),
     Asset(usize),
     Import(Vec<u8>),
+    Fink(Vec<u8>),
+    Saved {
+        revision: String,
+        report: String,
+        handle: String,
+    },
+}
+
+pub fn identifier(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
 }
 
 pub const ASSETS: [(&str, &str, &str); 4] = [
@@ -58,6 +71,7 @@ pub fn respond(
         Cache-Control: no-store\r\n\
         X-Content-Type-Options: nosniff\r\n\
         Referrer-Policy: no-referrer\r\n\
+        X-DNS-Prefetch-Control: off\r\n\
         Cross-Origin-Resource-Policy: same-origin\r\n\
         Content-Security-Policy: default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'\r\n\
         {token}Content-Type: {mime}\r\n\
@@ -93,7 +107,7 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
     }
     let target = request.path.ok_or(BAD_REQUEST)?;
     let lengths = values("content-length");
-    if target == "/api/import" {
+    if matches!(target, "/api/import" | "/api/fink") {
         if request.method != Some("POST") {
             return Err(WRONG_METHOD);
         }
@@ -117,13 +131,16 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .ok_or(BAD_REQUEST)?;
-        if size > MAX_DATA_BYTES {
+        if size > MAX_DATA_BYTES || target == "/api/fink" && size > 1024 {
             return Err("413 Content Too Large");
+        }
+        if target == "/api/fink" {
+            return Ok(Action::Fink(vec![0; size]));
         }
         return Ok(Action::Import(vec![0; size]));
     }
 
-    if target.starts_with("/api/import") {
+    if target.starts_with("/api/import") || target.starts_with("/api/fink?") {
         return Err(MISSING);
     }
     if request.method != Some("GET") {
@@ -134,6 +151,22 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
     }
     if target == "/api/events" {
         return Ok(Action::Events(None));
+    }
+    if let Some(tail) = target.strip_prefix("/api/fink/") {
+        let mut parts = tail.split('/');
+        if let (Some(revision), Some(report), Some(handle), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+            && identifier(revision, 32)
+            && identifier(report, 64)
+            && (handle == "latest" || identifier(handle, 32))
+        {
+            return Ok(Action::Saved {
+                revision: revision.into(),
+                report: report.into(),
+                handle: handle.into(),
+            });
+        }
+        return Err(MISSING);
     }
     if let Some(revision) = target.strip_prefix("/api/events/")
         && revision.len() == 32
@@ -179,7 +212,7 @@ pub fn receive(stream: &mut TcpStream, session: &Session) -> io::Result<Option<A
             Err(status) => return reject(stream, status).map(|_| None),
         };
         let mut count = used - size;
-        if let Action::Import(body) = &mut action {
+        if let Action::Import(body) | Action::Fink(body) = &mut action {
             if count > body.len() {
                 return reject(stream, BAD_REQUEST).map(|_| None);
             }

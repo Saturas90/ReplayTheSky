@@ -1,4 +1,6 @@
 import './workspace.css'
+import { el, link, utc, fold, coordinates, decimal, request } from './workspace-dom'
+import { lookup, readLookup, type Saved, type Target } from './workspace-fink'
 
 type Span = { field: string; role: string; start: number; end: number; text: string }
 type Position = {
@@ -89,6 +91,7 @@ const change = {
 }
 type Received = {
   revision: string
+  finkMode: Target['mode']
   cases: Cases
   currentTriggerDiscrepancies: string[]
   reconciliation: {
@@ -113,36 +116,11 @@ const events = document.querySelector<HTMLAnchorElement>('#events')!
 const picker = document.querySelector<HTMLInputElement>('#file')!
 const open = document.querySelector<HTMLButtonElement>('#import')!
 const empty = document.querySelector<HTMLTemplateElement>('#empty')!
-const request = { mode: 'same-origin', cache: 'no-store', redirect: 'error' } as const
-const decimal = /^[0-9]{1,128}$/
 let generation = 0
-let pendingRead: AbortController | undefined
+let currentView: AbortController | undefined
 let token = ''
 let active = ''
 let writing = false
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, text = '', className = '') {
-  const node = document.createElement(tag)
-  if (className) node.className = className
-  if (text) node.textContent = text
-  return node
-}
-
-function link(name: string, href: string, style = '') {
-  const a = el('a', name, style)
-  a.href = href
-  return a
-}
-
-function utc(value: string | null) {
-  return value ? value.replace('T', ' ').replace(/Z$/, ' UTC') : 'Unknown'
-}
-
-function fold(title: string, ...content: HTMLElement[]) {
-  const section = el('details')
-  section.append(el('summary', title), ...content)
-  return section
-}
 
 function list(items: string[]) {
   const ul = el('ul')
@@ -160,10 +138,6 @@ function bounds(detail: Position, work?: Work) {
   const confidence =
     detail.confidencePercent === null ? 'confidence unknown' : detail.confidencePercent + '% confidence'
   return `Radius ${detail.approximate || !work?.radiusArcsecDecimal ? '≈ ' : ''}${radius}″ · ${confidence}`
-}
-
-function coordinates([ra, dec]: [string, string]) {
-  return `RA ${ra}° · Dec ${dec}°`
 }
 
 function interpretation({ detail, kind }: Reading, work?: Work) {
@@ -210,7 +184,12 @@ const labels = new Map([
   ['unresolved', 'Unresolved'],
 ])
 
-function reading(claim: Reading, work: Work | undefined, analysis: Received['reconciliation']) {
+function reading(
+  claim: Reading,
+  work: Work | undefined,
+  analysis: Received['reconciliation'],
+  saved?: Saved,
+) {
   const section = el('section', '', 'claim')
   const heading = el('h3', labels.get(claim.kind) ?? claim.kind)
   if (claim.target) heading.append(el('span', claim.target))
@@ -221,7 +200,9 @@ function reading(claim: Reading, work: Work | undefined, analysis: Received['rec
     const active = analysis.versions[work.origin.report] === 'current'
     const state = work.deferred
       ? 'Deferred · ' + work.deferred
-      : (active ? 'Pending' : 'Pending at receipt') + ' · No request sent'
+      : saved
+        ? 'See the saved Fink lookup'
+        : (active ? 'Pending' : 'Pending at receipt') + ' · No request sent'
     section.append(
       el('small', (active ? 'Cone search' : 'Past cone search (inactive)') + ' · ' + state, 'search'),
       el(
@@ -320,7 +301,7 @@ function versionLinks(snapshot: Received, selected: number) {
     view.append(el('p', 'The available version evidence cannot order these variants.', 'warning'))
 }
 
-function evidence(snapshot: Received, index: number, anchor?: string) {
+function evidence(snapshot: Received, index: number, anchor?: string, saved?: Saved) {
   const { cases, reconciliation: analysis } = snapshot
   const report = cases.reports[index]
   const status = analysis.versions[index]
@@ -356,9 +337,28 @@ function evidence(snapshot: Received, index: number, anchor?: string) {
   const work = new Map(
     analysis.work.filter((w) => w.origin.report === index).map((w) => [w.origin.claim, w]),
   )
+  const cones = [...work.values()].filter((item) => !item.deferred)
+  const named = new Set(
+    report.claims
+      .filter((c) => ['proposed', 'measurement', 'upper-limit'].includes(c.kind))
+      .map((c) => c.target),
+  )
+  if (status === 'current' && (cones.length || named.size)) {
+    const target = { revision: snapshot.revision, report: report.sha256, mode: snapshot.finkMode }
+    view.append(
+      lookup(
+        target,
+        report.number,
+        cones.length,
+        named.size,
+        saved,
+        (retry) => void refresh(target, retry),
+      ),
+    )
+  } else if (saved) throw Error()
   for (const [i, claim] of report.claims.entries()) {
-    const item = reading(claim, work.get(i), analysis)
-    if (anchor === String(i) && claim.kind === 'position') item.id = 'passage'
+    const item = reading(claim, work.get(i), analysis, saved)
+    if (anchor === String(i) && ['position', 'measurement'].includes(claim.kind)) item.id = 'passage'
     if (['event', 'instrument', 'reference'].includes(claim.kind)) names.push(item)
     else claims.append(item)
   }
@@ -544,7 +544,7 @@ function comparisons(snapshot: Received) {
   view.append(section)
 }
 
-function render(snapshot: Snapshot, selected: string, previous: string, anchor?: string) {
+function render(snapshot: Snapshot, selected: string, previous: string, anchor?: string, saved?: Saved) {
   const { revision, cases } = snapshot
   if (!cases) {
     view.append(empty.content.cloneNode(true))
@@ -581,7 +581,7 @@ function render(snapshot: Snapshot, selected: string, previous: string, anchor?:
     )
   }
   if (report) {
-    evidence(snapshot, index, anchor)
+    evidence(snapshot, index, anchor, saved)
     if (anchor && !view.querySelector('#passage')) {
       history.replaceState(null, '', routeTo(snapshot, index))
       error.textContent = 'Passage unavailable in this report.'
@@ -616,15 +616,17 @@ function render(snapshot: Snapshot, selected: string, previous: string, anchor?:
 
 function enableImport() {
   open.disabled = !token || writing
+  for (const button of view.querySelectorAll<HTMLButtonElement>('#lookup button[data-write]'))
+    button.disabled = open.disabled
   const choose = document.querySelector<HTMLButtonElement>('#choose')
   if (choose) choose.disabled = open.disabled
 }
 
 async function load(message = '') {
   const current = ++generation
-  pendingRead?.abort()
+  currentView?.abort()
   const controller = new AbortController()
-  pendingRead = controller
+  currentView = controller
   const previous = active
   active = token = ''
   enableImport()
@@ -635,7 +637,7 @@ async function load(message = '') {
   const fragment = location.hash
   let unavailable = Boolean(fragment)
   const parsed =
-    /^#revision=([0-9a-f]{32})(?:&report=([0-9a-f]{64})(?:&source=(discussion|[0-9]{1,3}))?)?$/.exec(
+    /^#revision=([0-9a-f]{32})(?:&report=([0-9a-f]{64})(?:&source=(discussion|[0-9]{1,3})|&fink=(latest|[0-9a-f]{32})(?:&(d|row)=(\d{1,5})&candid=(\d{1,128}))?)?)?$/.exec(
       fragment,
     )
   try {
@@ -659,26 +661,97 @@ async function load(message = '') {
     if (parsed && snapshot.revision !== parsed[1]) throw Error()
     if (snapshot.revision !== null && !/^[0-9a-f]{32}$/.test(snapshot.revision)) throw Error()
     if (!parsed && snapshot.revision) history.replaceState(null, '', '#revision=' + snapshot.revision)
-    render(snapshot, parsed?.[2] ?? '', previous, parsed?.[3])
+    let saved: Saved | undefined
+    if (parsed?.[4] && snapshot.cases) {
+      try {
+        saved = await readLookup(
+          { revision: snapshot.revision, report: parsed[2], mode: snapshot.finkMode },
+          parsed[4],
+          snapshot.cases.cutoff,
+          controller.signal,
+          parsed[5],
+          parsed[6],
+          parsed[7],
+        )
+      } catch {
+        if (current !== generation) return
+        if (parsed[4] === 'latest') history.replaceState(null, '', fragment.split('&fink=')[0])
+        error.textContent =
+          parsed[4] === 'latest'
+            ? 'No saved lookup is available for this report.'
+            : 'Saved lookup unavailable. Check the report, revision and local evidence.'
+      }
+      if (current !== generation) return
+    }
+    render(snapshot, parsed?.[2] ?? '', previous, parsed?.[3], saved)
     token = result.headers.get('x-import-token') ?? ''
     enableImport()
     status.textContent = message
-    const focus = view.querySelector<HTMLElement>('#return, #passage') ?? view.querySelector('h1')!
+    const focus =
+      view.querySelector<HTMLElement>('#return, #passage') ??
+      (saved && view.querySelector<HTMLElement>('#lookup')) ??
+      view.querySelector('h1')!
     if (focus.id !== 'return') focus.tabIndex = -1
     focus.focus({ preventScroll: true })
     if (focus.id === 'passage') focus.scrollIntoView({ block: 'center' })
     else if (focus.id === 'return') focus.scrollIntoView({ block: 'nearest' })
+    else if (focus.id === 'lookup' && !message) focus.scrollIntoView({ block: 'start' })
     else window.scrollTo(0, 0)
   } catch {
     if (current !== generation) return
+    controller.abort()
     view.replaceChildren(link('Open latest events', '/'))
     error.textContent = unavailable
       ? 'Revision unavailable. Check that the local workspace is running and the saved evidence is intact.'
       : 'Could not load events. Check the local workspace and retry.'
     if (token) error.textContent += ' You can import the original file again.'
     status.textContent = ''
+  }
+}
+
+async function refresh(target: Target, retry?: string) {
+  if (writing || !token || target.report !== active) return
+  const current = generation
+  writing = true
+  enableImport()
+  error.textContent = ''
+  status.textContent = retry ? 'Resuming the saved lookup…' : 'Requesting ZTF detections…'
+  const notice = view.querySelector<HTMLElement>('#lookup .lookup-notice')
+  if (notice) notice.textContent = status.textContent
+  try {
+    const result = await fetch('/api/fink', {
+      ...request,
+      method: 'POST',
+      headers: { 'X-Import-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...target, retain: true, operation: retry ? { retry } : 'refresh' }),
+    })
+    if (current !== generation) return
+    if (!result.ok) {
+      if (result.status === 403) error.textContent = 'Session expired. Reload the workspace to continue.'
+      else if (result.status === 409)
+        error.textContent =
+          'Lookup busy or unavailable for this report. Check the saved view before retrying.'
+      else throw Error()
+      return
+    }
+    const data: { handle: string; retryAt: string | null } = await result.json()
+    if (current !== generation) return
+    if (!/^[a-f0-9]{32}$/.test(data.handle)) throw Error()
+    const route = '#revision=' + target.revision + '&report=' + target.report + '&fink=' + data.handle
+    if (data.handle !== retry && route !== location.hash) history.pushState(null, '', route)
+    await load(
+      data.retryAt && retry ? 'Please wait until ' + utc(data.retryAt) + ' before retrying.' : '',
+    )
+  } catch {
+    if (current === generation)
+      error.textContent = 'Lookup could not be confirmed. Open the last saved lookup to check progress.'
   } finally {
-    if (pendingRead === controller) pendingRead = undefined
+    if (current === generation) {
+      status.textContent = ''
+      if (notice) notice.textContent = error.textContent
+    }
+    writing = false
+    enableImport()
   }
 }
 
