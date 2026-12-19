@@ -1,8 +1,12 @@
-use replay_evidence::adapters::{circulars::Circulars, sqlite::SqliteStore};
+use replay_evidence::adapters::{
+    circulars::Circulars,
+    sqlite::{LookupPin, SqliteStore},
+};
 use replay_evidence::app::{
     MAX_DATA_BYTES, StoreError,
     sync::{Failure, Mode, Outcome, Progress, Reply, Request, Transport, Validator},
 };
+use replay_evidence::core::assessment::{ConflictPassage, State::*};
 use replay_evidence::core::{
     UtcTime,
     lookup::{Lookup, PageState, Synthetic},
@@ -332,6 +336,27 @@ fn later_conflicting_science_suppresses_support_without_rewriting_the_first_refr
         assert_eq!(change.previous_variants[0].handle, first.handle);
         assert_eq!(sync.read(&first.handle)?.evaluation, first.evaluation);
         assert_eq!(sync.read(&change.handle)?.evaluation, change.evaluation);
+        let reassess = |handle| {
+            store.assessed_cases(
+                &revision,
+                at("10:00:00"),
+                Some(LookupPin {
+                    revision: &revision,
+                    report_sha256: &report,
+                    mode: Mode::Synthetic,
+                    handle,
+                }),
+            )
+        };
+        let original = reassess(&first.handle)?;
+        assert_eq!(original.assessment.decisions[0].state, Unresolved);
+        let revised = reassess(&change.handle)?;
+        assert_eq!(revised.assessment.decisions[0].state, Disputed);
+        assert!(revised.assessment.decisions[0].observations[0].conflict);
+        assert_eq!(
+            revised.lookup.unwrap().previous_variants[0].handle,
+            first.handle
+        );
         let db = Connection::open(dir.join("fink.sqlite3"))?;
         db.execute(
             "UPDATE publications SET serial=serial+100 WHERE handle=?",
@@ -339,6 +364,10 @@ fn later_conflicting_science_suppresses_support_without_rewriting_the_first_refr
         )?;
         assert!(matches!(
             sync.read(&change.handle),
+            Err(StoreError::Unavailable)
+        ));
+        assert!(matches!(
+            reassess(&change.handle),
             Err(StoreError::Unavailable)
         ));
         db.execute(
@@ -770,6 +799,18 @@ fn prior_conflicts_participate_in_the_same_budget_before_and_after_publication()
         assert_eq!(stopped.previous_variants[0].handle, original.handle);
         assert_eq!(stopped.evaluation["conflictingCandids"], json!([FIRST]));
         assert_eq!(stopped.evaluation["spatial"], json!([]));
+        let view = store.assessed_cases(
+            &revision,
+            at("09:00:00"),
+            Some(LookupPin {
+                revision: &revision,
+                report_sha256: &report,
+                mode: Mode::Synthetic,
+                handle: &stopped.handle,
+            }),
+        )?;
+        assert!(view.assessment.limited && view.assessment.decisions.is_empty());
+        assert!(view.lookup.unwrap().assessment_limited);
         assert_eq!(
             stopped.evaluation["requests"][25]["pages"][0]["detections"]
                 .as_array()
@@ -998,6 +1039,588 @@ fn unchecked_witnesses_cannot_turn_into_accepted_detections_on_resume() -> TestR
         assert_eq!(replay.handle, stopped.handle);
         assert_eq!(replay.counts.accepted, 0);
         assert_eq!(replay.evaluation, stopped.evaluation);
+        Ok(())
+    })
+}
+
+#[test]
+fn pinned_rows_reassess_a_shifted_position_without_claiming_another_search() -> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let trigger = "EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22.";
+        let (revision, report) = selected(&mut store, &format!("{POSITION} {trigger}"));
+        let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
+        let saved = sync.refresh(&mut Script::new(
+            "08:00:00",
+            [page(CONE), controlled(FIRST, PageState::Last)],
+        ))?;
+        let pin = Some(LookupPin {
+            revision: &revision,
+            report_sha256: &report,
+            mode: Mode::Synthetic,
+            handle: &saved.handle,
+        });
+        assert!(matches!(
+            store.assessed_cases(&revision, at("07:59:59"), pin),
+            Err(StoreError::UnknownRevision)
+        ));
+        let original = store
+            .assessed_cases(&revision, at("08:00:00"), pin)?
+            .assessment;
+        assert_eq!(original.decisions[0].state, Proposed);
+        assert!(original.decisions[0].support.is_empty());
+        assert_eq!(original.decisions[0].observations[0].candid, FIRST);
+        let mut last = String::new();
+        for (t, version, ra) in [("09:00:00", 2, "155"), ("10:00:00", 3, "149.9287")] {
+            let body = format!("{} {trigger}", POSITION.replace("149.9287", ra));
+            let correction =
+                json!({"circularId":44075,"version":version,"format":"text/plain","body":body});
+            last = store
+                .import_circular(at(t), correction.to_string().as_bytes(), None)?
+                .revision
+                .unwrap();
+        }
+        let view = store.assessed_cases(&last, at("10:00:00"), pin)?;
+        assert_eq!(view.view.reconciliation.work.len(), 3);
+        let changes = &view.assessment.decisions;
+        assert_eq!(changes.len(), 3);
+        assert_eq!(changes[1].state, Withdrawn);
+        assert_eq!(changes[1].at, at("09:00:00"));
+        assert!(!changes[1].observations[0].inside);
+        assert_eq!(changes[1].observations[0].position.report, 1);
+        assert_eq!(changes[1].observations[0].queried.report, 0);
+        assert_eq!(changes[2].state, Proposed);
+        assert_eq!(changes[2].at, at("10:00:00"));
+        assert_eq!(view.lookup.unwrap().handle, saved.handle);
+        assert!(
+            store
+                .assessed_cases(&last, at("10:00:00"), None)?
+                .assessment
+                .decisions
+                .is_empty()
+        );
+        sync.refresh(&mut Script::new("11:00:00", [page("[]")]))?;
+        assert_eq!(
+            original,
+            store
+                .assessed_cases(&revision, at("08:00:00"), pin)?
+                .assessment
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn multiple_neighbours_retain_their_rows_and_only_distinct_follow_up_exposures_add_support()
+-> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let body = format!("{POSITION} EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22.");
+        let (revision, report) = selected(&mut store, &body);
+        let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
+        let cone = r#"[{"i:objectId":"ZTFtest"},{"i:objectId":"ZTFother"}]"#;
+        let mut neighbour = controlled("42", PageState::Last);
+        if let Reply::Page { ref mut bytes, .. } = neighbour {
+            *bytes = row("42").replace("ZTFtest", "ZTFother").into_bytes();
+        }
+        let mut second = controlled(SECOND, PageState::Last);
+        if let Reply::Page {
+            synthetic: Some(ref mut timing),
+            ..
+        } = second
+        {
+            timing
+                .start_utc_by_candid
+                .insert(SECOND.into(), at("07:36:25"));
+        }
+        let saved = sync.refresh(&mut Script::new(
+            "08:00:00",
+            [
+                page(cone),
+                neighbour,
+                controlled(FIRST, PageState::More),
+                second,
+            ],
+        ))?;
+        let pin = Some(LookupPin {
+            revision: &revision,
+            report_sha256: &report,
+            mode: Mode::Synthetic,
+            handle: &saved.handle,
+        });
+        let view = store.assessed_cases(&revision, at("08:00:00"), pin)?;
+        let ranked = view
+            .assessment
+            .current
+            .iter()
+            .map(|&i| &view.assessment.decisions[i])
+            .collect::<Vec<_>>();
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(
+            (ranked[0].object.as_str(), ranked[0].state),
+            ("ZTFtest", Supported)
+        );
+        assert_eq!(
+            (ranked[1].object.as_str(), ranked[1].state),
+            ("ZTFother", Proposed)
+        );
+        assert!(ranked[0].support.is_empty());
+        let serialized = serde_json::to_value(ranked[0])?;
+        assert_eq!(serialized["observations"][0]["candid"], FIRST);
+        assert_eq!(serialized["observations"][1]["candid"], SECOND);
+        let later = json!({"circularId":33,"format":"text/plain","body":"EP260321a: WXT trigger 08:00:00 UTC on 2026-03-22."});
+        let revision2 = store
+            .import_circular(at("09:00:00"), later.to_string().as_bytes(), None)?
+            .revision
+            .unwrap();
+        let revised = store
+            .assessed_cases(&revision2, at("09:00:00"), pin)?
+            .assessment;
+        for i in revised.current {
+            assert_eq!(revised.decisions[i].state, Withdrawn);
+            assert_eq!(revised.decisions[i].triggers.len(), 2);
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn the_named_attachment_survives_a_withdrawn_nomination_without_becoming_a_spatial_vote()
+-> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let nomination = json!({"circularId":1,"version":1,"format":"text/plain","subject":"EP260321a","body":NAMED});
+        let revision = store
+            .import_circular(at("04:35:00"), nomination.to_string().as_bytes(), None)?
+            .revision
+            .unwrap();
+        let report = store
+            .cases(&revision, at("04:35:00"))?
+            .reports
+            .pop()
+            .unwrap();
+        let mut sync = store.fink(&revision, &report.sha256, Mode::Synthetic)?;
+        let saved = sync.refresh(&mut Script::new(
+            "08:00:00",
+            [controlled(FIRST, PageState::Last)],
+        ))?;
+        let pin = Some(LookupPin {
+            revision: &revision,
+            report_sha256: &report.sha256,
+            mode: Mode::Synthetic,
+            handle: &saved.handle,
+        });
+        let withdrawal = json!({"circularId":2,"version":1,"format":"text/plain","subject":"EP260321a",
+            "body":"We withdraw the candidacy of ZTFtest in GCN 1 version 1."});
+        let later = store
+            .import_circular(at("10:00:00"), withdrawal.to_string().as_bytes(), None)?
+            .revision
+            .unwrap();
+        let view = store.assessed_cases(&later, at("10:00:00"), pin)?;
+        assert_eq!(
+            view.lookup.unwrap().evaluation["attachments"][0]["state"],
+            "attached"
+        );
+        assert_eq!(view.assessment.decisions[0].state, Supported);
+        assert_eq!(view.assessment.decisions[1].state, Withdrawn);
+        assert!(
+            view.assessment
+                .decisions
+                .iter()
+                .all(|d| d.observations.is_empty())
+        );
+        Ok(())
+    })
+}
+
+fn saved_position(store: &mut SqliteStore<Circulars>) -> (String, String, String) {
+    let (revision, report) = selected(store, POSITION);
+    let mut sync = store.fink(&revision, &report, Mode::Synthetic).unwrap();
+    let saved = sync
+        .refresh(&mut Script::new(
+            "08:00:00",
+            [page(CONE), controlled(FIRST, PageState::Last)],
+        ))
+        .unwrap();
+    (revision, report, saved.handle)
+}
+
+#[test]
+fn the_trigger_only_report_can_dispute_or_remove_the_timing_basis() -> TestResult {
+    for version in [1, 2] {
+        with_scratch(|dir| {
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            let (revision, report, handle) = saved_position(&mut store);
+            let pin = Some(LookupPin {
+                revision: &revision,
+                report_sha256: &report,
+                mode: Mode::Synthetic,
+                handle: &handle,
+            });
+            let mut latest = String::new();
+            for (time, v, body) in [
+                (
+                    "05:00:00",
+                    1,
+                    "EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22.",
+                ),
+                ("09:00:00", version, "No trigger time is supplied."),
+            ] {
+                let trigger = json!({"circularId":2,"version":v,"format":"text/plain","body":body});
+                latest = store
+                    .import_circular(at(time), trigger.to_string().as_bytes(), None)?
+                    .revision
+                    .unwrap();
+            }
+            let view = store
+                .assessed_cases(&latest, at("09:00:00"), pin)?
+                .assessment;
+            assert_eq!(view.decisions[0].state, Proposed);
+            let changed = &view.decisions[1];
+            assert_eq!(changed.at, at("09:00:00"));
+            if version == 1 {
+                assert_eq!(changed.state, Disputed);
+                assert_eq!(
+                    changed.conflicts.iter().copied().collect::<Vec<_>>(),
+                    [1, 2]
+                );
+                assert_eq!(
+                    changed.conflict_passages,
+                    [ConflictPassage::Claim(changed.triggers[0])].into()
+                );
+            } else {
+                assert_eq!(changed.state, Withdrawn);
+                assert_eq!(
+                    changed.replacements.iter().copied().collect::<Vec<_>>(),
+                    [2]
+                );
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_canonical_representative_preserves_the_original_raw_lookup_pin() -> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let (revision, report, handle) = saved_position(&mut store);
+        let pin = Some(LookupPin {
+            revision: &revision,
+            report_sha256: &report,
+            mode: Mode::Synthetic,
+            handle: &handle,
+        });
+        let same = json!({"circularId":44075,"version":1,"format":"text/plain","body":POSITION});
+        let latest = store
+            .import_circular(
+                at("04:35:00"),
+                &serde_json::to_vec_pretty(&same)?,
+                Some("44075"),
+            )?
+            .revision
+            .unwrap();
+        let reports = store.cases(&latest, at("08:00:00"))?.reports;
+        assert_eq!(reports.len(), 1);
+        assert_ne!(reports[0].sha256, report);
+        let view = store.assessed_cases(&latest, at("08:00:00"), pin)?;
+        assert_eq!(view.lookup_report, Some(0));
+        assert_eq!(
+            view.lookup.unwrap().evaluation["scope"]["reportSha256"],
+            report
+        );
+        assert_eq!(view.assessment.decisions[0].observations[0].candid, FIRST);
+        Ok(())
+    })
+}
+
+#[test]
+fn backdating_the_loss_of_a_query_origin_preserves_other_assessments_and_the_pinned_rows()
+-> TestResult {
+    for (version, time) in [(1, "04:35:00"), (2, "04:30:00")] {
+        with_scratch(|dir| {
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            let (revision, report, handle) = saved_position(&mut store);
+            let pin = Some(LookupPin {
+                revision: &revision,
+                report_sha256: &report,
+                mode: Mode::Synthetic,
+                handle: &handle,
+            });
+            let earlier = json!({"circularId":44075,"version":version,"format":"text/plain","body":"No position supplied."});
+            store.import_circular(at(time), earlier.to_string().as_bytes(), None)?;
+            let other = json!({"circularId":5,"version":1,"format":"text/plain","subject":"EP260401a","body":"ZTFother is a candidate."});
+            let latest = store
+                .import_circular(at("09:00:00"), other.to_string().as_bytes(), None)?
+                .revision
+                .unwrap();
+            let view = store.assessed_cases(&latest, at("09:00:00"), pin)?;
+            assert!(view.view.reconciliation.work.is_empty());
+            assert!(!view.assessment.limited);
+            assert_eq!(view.lookup.unwrap().handle, handle);
+            assert_eq!(view.assessment.current.len(), 2);
+            let current = view
+                .assessment
+                .current
+                .iter()
+                .map(|&i| &view.assessment.decisions[i])
+                .collect::<Vec<_>>();
+            assert_eq!(
+                (current[0].object.as_str(), current[0].state),
+                ("ZTFother", Supported)
+            );
+            assert_eq!(current[1].object, "ZTFtest");
+            assert!(current[1].observations.is_empty());
+            assert_eq!(current[1].uncompared.len(), 1);
+            assert_eq!(current[1].uncompared[0].candid, FIRST);
+            assert_eq!(
+                Some(current[1].uncompared[0].queried.report),
+                view.lookup_report
+            );
+            if version == 1 {
+                assert_eq!(current[1].state, Disputed);
+                assert_eq!(current[1].conflicts.len(), 2);
+                assert_eq!(current[1].conflict_passages.len(), 1);
+                let Some(ConflictPassage::Claim(origin)) = current[1].conflict_passages.first()
+                else {
+                    panic!("Missing contested position");
+                };
+                let position = &view.view.cases.reports[origin.report].claims[origin.claim];
+                assert_eq!(position.kind, "position");
+                assert_eq!(position.passage.text, POSITION.trim_end_matches('.'));
+            } else {
+                assert_eq!(current[1].state, Unresolved);
+                assert!(current[1].replacements.contains(&0));
+                let unrelated = json!({"circularId":44075,"version":2,"format":"text/plain",
+                    "body":POSITION.replace("EP260321a","EP260402b")});
+                let revision = store
+                    .import_circular(at("09:30:00"), unrelated.to_string().as_bytes(), None)?
+                    .revision
+                    .unwrap();
+                let next = store
+                    .assessed_cases(&revision, at("09:30:00"), pin)?
+                    .assessment;
+                let old = &next.decisions[next.current[1]];
+                assert_eq!(old.state, Unresolved);
+                assert!(old.conflicts.is_empty());
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn replaying_one_of_two_conflicting_rows_preserves_the_page_without_an_extra_decision() -> TestResult
+{
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let (revision, report) = selected(&mut store, POSITION);
+        let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
+        let mut first = page(&row(FIRST));
+        let mut changed = page(&row(FIRST).replace("19.699455", "19.8"));
+        for reply in [&mut first, &mut changed] {
+            if let Reply::Page { state, .. } = reply {
+                *state = PageState::More;
+            }
+        }
+        let partial = sync.refresh(&mut Script::new("08:00:00", [page(CONE), first, changed]))?;
+        let repeated = sync.retry(
+            &partial.handle,
+            &mut Script::new(
+                "09:00:00",
+                [page(&row(FIRST).replace("19.699455", "19.6994550"))],
+            ),
+        )?;
+        let pin = Some(LookupPin {
+            revision: &revision,
+            report_sha256: &report,
+            mode: Mode::Synthetic,
+            handle: &repeated.handle,
+        });
+        let view = store.assessed_cases(&revision, at("09:00:00"), pin)?;
+        assert_eq!(
+            view.lookup.unwrap().evaluation["requests"][1]["pages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(view.assessment.decisions.len(), 1);
+        assert_eq!(view.assessment.decisions[0].state, Disputed);
+        assert_eq!(view.assessment.decisions[0].observations.len(), 2);
+        Ok(())
+    })
+}
+
+#[test]
+fn competing_circles_compare_the_same_supplied_row_across_an_unchanged_edition() -> TestResult {
+    // Equal declinations give d = 2 asin(cos(dec) sin(delta_RA / 2)).
+    let disjoint = ("155", 18256.194536, false);
+    let overlapping = ("149.932", 11.879684, true);
+    for (rivals, expected) in [
+        (&[disjoint][..], Disputed),
+        (&[overlapping][..], Proposed),
+        (&[disjoint, overlapping][..], Disputed),
+    ] {
+        with_scratch(|dir| {
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            let far = rivals
+                .iter()
+                .map(|&(ra, _, _)| POSITION.replace("149.9287", ra))
+                .collect::<Vec<_>>()
+                .join(" ");
+            let other_event = POSITION
+                .replace("EP260321a", "EP260322b")
+                .replace("149.9287", "149.9288");
+            let body = format!(
+                "{POSITION} {far} {other_event} EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22."
+            );
+            let (revision, report) = selected(&mut store, &body);
+            let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
+            let mut script =
+                Script::new("08:00:00", [page(CONE), controlled(FIRST, PageState::Last)]);
+            for _ in 0..=rivals.len() {
+                script.replies.push_front(page("[]"));
+            }
+            let saved = sync.refresh(&mut script)?;
+            let pin = Some(LookupPin {
+                revision: &revision,
+                report_sha256: &report,
+                mode: Mode::Synthetic,
+                handle: &saved.handle,
+            });
+            let same = json!({"circularId":44075,"version":2,"format":"text/plain","body":body});
+            let later = store
+                .import_circular(at("09:00:00"), same.to_string().as_bytes(), None)?
+                .revision
+                .unwrap();
+            let view = store.assessed_cases(&later, at("09:00:00"), pin)?;
+            assert_eq!(view.assessment.decisions.len(), 2);
+            for (edition, d) in view.assessment.decisions.iter().enumerate() {
+                assert_eq!(d.event, "EP260321a");
+                assert_eq!(d.observations.len(), 1 + rivals.len());
+                let inside = &d.observations[0];
+                assert!(inside.inside);
+                assert_eq!(inside.rivals.len(), rivals.len());
+                for (i, &(_, distance, overlap)) in rivals.iter().enumerate() {
+                    let outside = &d.observations[i + 1];
+                    let comparison = &inside.rivals[i];
+                    assert!(!outside.inside);
+                    assert_eq!(comparison.position, outside.position);
+                    assert_eq!(comparison.overlap, overlap);
+                    assert!((comparison.separation_arcsec - distance).abs() < 1e-6);
+                }
+                assert_eq!(d.state, expected);
+                assert!(d.observations.iter().all(|o| o.cone == 1 + rivals.len()
+                    && o.queried.report == 0
+                    && o.position.report == edition));
+            }
+            let lookup = view.lookup.unwrap();
+            assert_eq!(lookup.evaluation["spatial"].as_array().unwrap().len(), 1);
+            assert_eq!(lookup.evaluation["spatial"][0]["inside"], false);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wide_revised_circle_can_compare_known_rows_but_an_unverified_frame_or_radius_cannot()
+-> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let trigger = "EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22.";
+        let (revision, report) = selected(&mut store, &format!("{POSITION} {trigger}"));
+        let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
+        let saved = sync.refresh(&mut Script::new(
+            "08:00:00",
+            [page(CONE), controlled(FIRST, PageState::Last)],
+        ))?;
+        let pin = Some(LookupPin {
+            revision: &revision,
+            report_sha256: &report,
+            mode: Mode::Synthetic,
+            handle: &saved.handle,
+        });
+        let wide = POSITION.replace("10 arcsec", "30 arcsec");
+        let mut later = String::new();
+        for (time, version, position) in [
+            ("09:00:00", 2, wide.as_str()),
+            ("10:00:00", 3, &wide.replace(" (J2000)", "")),
+            (
+                "11:00:00",
+                4,
+                "EP260321a: FXT RA 149.9287 deg, Dec +0.4177 deg (J2000).",
+            ),
+        ] {
+            let edited = json!({"circularId":44075,"version":version,"format":"text/plain","body":format!("{position} {trigger}")});
+            later = store
+                .import_circular(at(time), edited.to_string().as_bytes(), None)?
+                .revision
+                .unwrap();
+        }
+        let view = store.assessed_cases(&later, at("11:00:00"), pin)?;
+        assert_eq!(view.view.reconciliation.work.len(), 4);
+        assert!(
+            view.view.reconciliation.work[1..]
+                .iter()
+                .all(|w| w.deferred.is_some())
+        );
+        let changes = &view.assessment.decisions;
+        assert_eq!(changes[1].state, Proposed);
+        assert!(changes[1].observations[0].inside);
+        assert_eq!(changes[1].observations[0].position.report, 1);
+        assert_eq!(changes[1].observations[0].queried.report, 0);
+        assert_eq!(changes.len(), 4);
+        assert!(
+            changes[2..]
+                .iter()
+                .all(|d| d.state == Withdrawn && d.observations.is_empty())
+        );
+        assert_eq!(view.lookup.unwrap().attempts.len(), 2);
+        Ok(())
+    })
+}
+
+#[test]
+fn an_ineligible_lookup_cannot_reveal_its_report_hash_or_the_health_of_future_bytes() -> TestResult
+{
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let (revision, report, handle) = saved_position(&mut store);
+        let pin = LookupPin {
+            revision: &revision,
+            report_sha256: &report,
+            mode: Mode::Synthetic,
+            handle: &handle,
+        };
+        let missing = "a".repeat(64);
+        let hidden = || {
+            for cutoff in ["04:34:59", "04:35:00", "07:59:59"] {
+                for sha in [report.as_str(), missing.as_str()] {
+                    let result = store.assessed_cases(
+                        &revision,
+                        at(cutoff),
+                        Some(LookupPin {
+                            report_sha256: sha,
+                            ..pin
+                        }),
+                    );
+                    assert_eq!(result.unwrap_err(), StoreError::UnknownRevision);
+                }
+            }
+        };
+        hidden();
+        std::fs::write(dir.join("blobs").join(&report), b"broken")?;
+        hidden();
+        assert_eq!(
+            store
+                .assessed_cases(&revision, at("08:00:00"), Some(pin))
+                .unwrap_err(),
+            StoreError::Unavailable
+        );
         Ok(())
     })
 }

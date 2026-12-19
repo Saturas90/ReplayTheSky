@@ -236,7 +236,24 @@ async function compare(page, width) {
   await expect(page.getByText('Footprint overlap unknown', { exact: true })).toBeVisible()
   await expect(page.getByText(/No physical confirmation/)).toBeVisible()
   const paired = page.url()
+  const joined = page.getByRole('link', { name: /EP261216a · GRB261216B/ })
+  await expect(joined).toBeVisible()
   await screenshot(page, 'comparison', width, '0016')
+  await joined.click()
+  await expect(page.getByRole('heading', { name: 'Merged' })).toBeVisible()
+  const grouped = page.url()
+  const id = new URLSearchParams(new URL(grouped).hash.slice(1)).get('event')
+  assert.match(id, /^[0-9a-f]{64}$/)
+  const checkLatest = page.getByRole('link', { name: /Check this ID/ })
+  const loaded = page.waitForResponse((response) => response.url().endsWith('/api/events'))
+  await checkLatest.click()
+  await loaded
+  await expect(checkLatest).toBeVisible()
+  assert.equal(page.url(), grouped)
+  await page.goBack()
+  await expect(checkLatest).toBeFocused()
+  await page.goBack()
+  await expect(joined).toBeFocused()
 
   const position = page.getByRole('link', { name: 'GCN 9101 · v2', exact: false })
   await position.click()
@@ -286,6 +303,67 @@ async function compare(page, width) {
   await expect(pastPosition).toBeFocused()
   await expect(page.getByRole('heading', { name: 'Centre inside' })).toBeVisible()
 
+  await page.goto(grouped)
+  await expect(page.getByText(/^Active event ·/)).toBeVisible()
+  await expect(page.getByText('Successors')).toHaveCount(0)
+  await page.getByRole('link', { name: /Check this ID/ }).click()
+  await expect(page.getByText(/^Historical event ·/)).toBeVisible()
+  assert.equal(page.url(), withdrawn + '&event=' + id)
+  await expect(page.getByRole('heading', { name: 'Split' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Positions at opening' })).toBeVisible()
+  await expect(page.getByText('≈ 3.4630″')).toBeVisible()
+  const successor = page.getByRole('link', { name: /EP261216a Active/ })
+  await successor.click()
+  await expect(page.getByRole('heading', { name: 'EP261216a', exact: true })).toBeVisible()
+  const split = page.url()
+  await expect(joined).toHaveAttribute('href', new URL(withdrawn).hash + '&event=' + id)
+  await page.goBack()
+  await expect(successor).toBeFocused()
+  await screenshot(page, 'split', width, '0017')
+  await page.goto(paired + '&event=' + split.split('&event=')[1])
+  await expect(page.getByRole('alert')).toHaveText('Event unavailable in this view.')
+  assert.equal(page.url(), paired)
+  await expect(page.getByText(/Split|Successors/)).toHaveCount(0)
+  // The VT comparison within EP predates the merge. Only its second
+  // edition was in force when the two discussions joined again.
+  async function localPosition(version) {
+    await importFile(page, {
+      ...vt,
+      circularId: '9105',
+      subject: 'EP261216a',
+      body: 'EP261216a: SVOM/VT RA 303.74' + version + ' deg, Dec +81.77884 deg (J2000).',
+      version,
+    })
+    await expect(row('9105', version)).toContainText('Current')
+  }
+  await localPosition('1')
+  await localPosition('2')
+  await importFile(page, { ...bridge, version: '3' })
+  await expect(row('9103', '3')).toContainText('Current')
+  await joined.click()
+  await expect(page.getByText(/Earlier grouping restored/)).toBeVisible()
+  assert.notEqual(page.url().split('&event=')[1], id)
+  await expect(page.getByRole('link', { name: /EP261216a Historical/ })).toHaveAttribute(
+    'href',
+    new RegExp(split.split('&event=')[1] + '$'),
+  )
+  const restored = page.url()
+  await localPosition('3')
+  await importFile(page, {
+    ...bridge,
+    version: '4',
+    subject: bridge.subject.replace('paired', 'separate'),
+  })
+  await expect(row('9103', '4')).toContainText('Current')
+  await page.goto(restored)
+  await page.getByRole('link', { name: /Check this ID/ }).click()
+  await expect(page.getByRole('heading', { name: 'Positions at opening' })).toBeVisible()
+  const atOpening = page.getByRole('combobox', { name: 'Event positions' })
+  await expect(atOpening.getByRole('option')).toHaveCount(2)
+  await atOpening.selectOption(await atOpening.getByRole('option', { name: /9105/ }).textContent())
+  await expect(page.getByRole('link', { name: /GCN 9105 · v2/ })).toBeVisible()
+  await expect(page.getByText(/RA 303.742°/)).toBeVisible()
+
   // Equal version with a second payload, then an unordered document and
   // obsolete trigger readings. None can silently win by arrival.
   await importFile(page, { ...fxt, body: 'Synthetic conflicting position.' })
@@ -308,6 +386,8 @@ async function compare(page, width) {
   await importFile(page, trigger)
   await expect(row('9104', '10')).toContainText('Unordered')
   await expect(row('9104', 'unknown')).toContainText('Unordered')
+
+  await alternatives(page, width)
 
   if (width === 390) {
     // Choose a late measurement with decimal precision beyond a JS number.
@@ -344,6 +424,97 @@ async function compare(page, width) {
   await expect(page.getByText(/withdrawn/)).toHaveCount(0)
 }
 
+async function alternatives(page, width) {
+  const episode = { subject: 'EP260321a', format: 'text/plain', version: '1' }
+  const claim = {
+    ...episode,
+    circularId: '9301',
+    body: 'ZTFtwo is a candidate. ZTFother is a candidate. ZTFone is a candidate. ZTFthird is a candidate.',
+  }
+  const withdrawal = 'We withdraw the candidacy of ZTFtwo in GCN 9301 version 1.'
+  const names = ['EP260321a and GRB 260321B', 'GRB 260321B and EP260322c']
+  for (const source of [
+    claim,
+    { ...episode, circularId: '9302', body: 'ZTFthird is not a candidate.' },
+    { ...episode, circularId: '9303', body: withdrawal },
+    ...names.map((name, i) => ({
+      ...episode,
+      circularId: String(9304 + i),
+      subject: name + ' are paired',
+      body: 'References for ' + name + ': GCNs 9301, 9302.',
+    })),
+  ]) {
+    await importFile(page, source)
+    await expect(page.getByRole('status')).toContainText(source.circularId)
+  }
+  await expect(page.getByRole('heading', { name: 'Competing discussions' })).toBeVisible()
+  for (const pair of ['EP260321a + GRB260321B', 'GRB260321B + EP260322c'])
+    await expect(page.getByText(pair, { exact: true })).toBeVisible()
+  await page.getByRole('link', { name: /EP260321a 4 assessments/ }).click()
+  await expect(page.getByRole('heading', { name: 'EP260321a', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: /^ZTF/ })).toHaveText([
+    /ZTFoneSupported/,
+    /ZTFotherSupported/,
+    /ZTFthirdDisputed/,
+    /ZTFtwoWithdrawn/,
+  ])
+  const disputed = page.getByRole('link', { name: /ZTFthird Disputed/ })
+  await disputed.press('Space')
+  const panel = page.getByRole('region', { name: 'Decision evidence' })
+  await expect(panel).toBeFocused()
+  await expect(panel).not.toHaveCSS('outline-style', 'none')
+  const close = await panel.getByRole('link', { name: 'Close' }).boundingBox()
+  assert.ok(close.width >= 44 && close.height >= 44)
+  await expect(panel).toContainText('Reported support')
+  await expect(panel).toContainText('Reported opposition')
+  const decision = page.url()
+  await page.reload()
+  await expect(panel).toContainText('Explicit denial')
+  await screenshot(page, 'decision', width, '0017')
+  for (const [number, phrase] of [
+    ['9301', 'ZTFthird is a candidate'],
+    ['9302', 'ZTFthird is not a candidate'],
+  ]) {
+    const ref = panel.getByRole('link', { name: new RegExp(number) })
+    await ref.click()
+    await expect(page.locator('#passage')).toBeFocused()
+    await expect(page.locator('#passage blockquote')).toContainText(phrase)
+    await page.goBack()
+    await expect(ref).toBeFocused()
+    assert.equal(page.url(), decision)
+  }
+  await page.getByRole('link', { name: /ZTFtwo Withdrawn/ }).press('Enter')
+  await expect(panel).toContainText('Removed support')
+  await expect(panel).toBeFocused()
+  await expect(panel).not.toHaveCSS('outline-style', 'none')
+  await panel.getByRole('link', { name: /9303/ }).click()
+  await expect(page.locator('#passage blockquote')).toHaveText(withdrawal)
+  await page.goBack()
+  await expect(panel).toContainText('Removed support')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('link', { name: /ZTFtwo Withdrawn/ })).toBeFocused()
+
+  await importFile(page, { ...claim, body: 'ZTFone is not a candidate.' })
+  await page.getByRole('link', { name: /EP260321a 4 assessments/ }).click()
+  await page.getByRole('link', { name: /ZTFone Disputed/ }).click()
+  await expect(panel).toContainText('Competing editions')
+  const variants = panel.getByRole('link', { name: /GCN 9301 · v1/ })
+  await expect(variants).toHaveCount(2)
+  assert.notEqual(
+    await variants.first().getAttribute('href'),
+    await variants.last().getAttribute('href'),
+  )
+  const claims = []
+  for (const variant of [variants.first(), variants.last()]) {
+    await variant.click()
+    await expect(page.locator('#passage')).toBeFocused()
+    claims.push(await page.locator('#passage blockquote').textContent())
+    await page.goBack()
+    await expect(variant).toBeFocused()
+  }
+  assert.deepEqual(claims.sort(), ['ZTFone is a candidate', 'ZTFone is not a candidate'])
+}
+
 async function lookups(page, width, dir, origin) {
   const ids = ['3367316265315015017', '3367316265315015018']
   assert.equal(Number(ids[0]), Number(ids[1]))
@@ -353,7 +524,7 @@ async function lookups(page, width, dir, origin) {
     if (req.url() === origin + '/api/fink' && req.method() === 'POST')
       writes.push(req.postDataJSON().operation)
   })
-  await importFile(page, { ...sample, body: 'EP260321a: ' + sample.body })
+  await importFile(page, { ...sample, version: '1', body: 'EP260321a: ' + sample.body })
   await page.getByRole('link', { name: /44075.*EP260321a/ }).click()
   await expect(panel).toContainText('Synthetic')
   const reportUrl = page.url()
@@ -612,7 +783,133 @@ async function lookups(page, width, dir, origin) {
     await expect(panel).toContainText('08:02:05 UTC')
     await expect(page.locator('body')).not.toContainText('08:05:00 UTC')
   }
-  return { empty, exact, second: ids[1] }
+  const sent = writes.length
+  const check = await reassess(page, found, width)
+  assert.equal(writes.length, sent)
+  return { empty, exact, second: ids[1], check }
+}
+
+async function reassess(page, found, width) {
+  const body = 'EP260321a: ' + sample.body
+  const assess = page.getByRole('link', { name: 'Assess this lookup' })
+  await page.goto(found)
+  await assess.click()
+  const event = page.getByRole('link', { name: /EP260321a 1 assessment/ })
+  await expect(event).toBeVisible()
+  await page.goBack()
+  await expect(assess).toBeFocused()
+  await assess.click()
+  await event.click()
+  const original = page.url()
+  assert.ok(original.includes('/2026-03-22T08:00:00Z&event='))
+  await expect(page.getByRole('link', { name: /ZTFtest Unresolved/ })).toBeVisible()
+  await importFile(page, {
+    ...sample,
+    version: '2',
+    body: body + ' ' + body.replace('149.9287', '155'),
+  })
+  await expect(page.getByRole('status')).toContainText('44075')
+  const revised = page.url()
+  await expect(page.locator('body')).not.toContainText('ZTFtest')
+  await page.goto(found)
+  const latest = page.getByRole('link', { name: 'Assess with latest reports' })
+  await latest.click()
+  await expect(event).toBeVisible()
+  await page.goBack()
+  await expect(latest).toBeFocused()
+  await latest.click()
+  await event.click()
+  await page.getByRole('link', { name: /ZTFtest Disputed/ }).click()
+  const panel = page.getByRole('region', { name: 'Decision evidence' })
+  await expect(panel).toContainText('Circles are disjoint')
+  await expect(panel).toContainText('≈ 2.7000″ · Centre inside')
+  await expect(panel).toContainText('Rival centres ≈ 18256.1945″ apart')
+  await expect(panel).toContainText('Timing unresolved')
+  const selected = page.url()
+  assert.ok(selected.startsWith(revised + '&lookup='))
+  await screenshot(page, 'circles', width, '0017')
+  const selector = panel.getByRole('combobox', { name: 'Detection comparisons' })
+  await selector.selectOption({ index: 1 })
+  await expect(panel).toContainText('Centre outside')
+  assert.equal(page.url(), selected + '&observation=1')
+  await page.reload()
+  await expect(selector).toHaveValue('1')
+  const measurement = panel.getByRole('link', { name: 'Detection 123' })
+  await measurement.click()
+  await expect(page.getByText('Detection 123')).toBeVisible()
+  assert.equal(page.url(), found + '&d=0&candid=123')
+  await page.goBack()
+  await expect(measurement).toBeFocused()
+  await expect(selector).toHaveValue('1')
+  await panel.getByRole('link', { name: /GCN 44075 · v2.*Claim/ }).click()
+  await expect(page.locator('#passage blockquote')).toContainText('155 deg')
+  await page.goto(original)
+  await expect(page.getByRole('link', { name: /ZTFtest Unresolved/ })).toBeVisible()
+  await expect(page.locator('body')).not.toContainText('Disputed')
+  await page.goto(original.replace('08:00:00Z', '07:59:59Z'))
+  await expect(page.getByRole('alert')).toContainText('Assessment unavailable')
+  await expect(page.locator('body')).not.toContainText('ZTFtest')
+  const { origin, hash } = new URL(original)
+  const params = new URLSearchParams(hash.slice(1))
+  const api = origin + '/api/events/' + params.get('revision') + '/lookup/' + params.get('lookup')
+  for (const [url, headers, status] of [
+    [api, { Origin: 'null' }, 403],
+    [api.replace('08:00:00Z', '08:00:01Z'), {}, 404],
+    [api.replace(/\/[0-9a-f]{32}\/2026-/, '/latest/2026-'), {}, 404],
+  ]) {
+    const response = await fetch(url, { headers })
+    assert.equal(response.status, status)
+    assert.equal(response.headers.has('x-import-token'), false)
+    assert.equal(await response.text(), '')
+  }
+  return selected
+}
+
+async function disputedRows(page) {
+  const body =
+    'EP260321a: ' +
+    sample.body.replace('10 arcsec', '9 arcsec') +
+    ' ZTFfirst is a candidate. ZTFvariant is a candidate.'
+  await importFile(page, { ...sample, body, version: '1' })
+  await page.getByRole('link', { name: /44075.*EP260321a/ }).click()
+  await button(page, 'Refresh').click()
+  await expect(page.getByText(/Request timed out · Page 1/)).toBeVisible()
+  const partial = page.url()
+  await importFile(page, { ...sample, body: 'The position is unavailable.', version: '2' })
+  await expect(page.getByRole('status')).toContainText('44075')
+  await page.goto(partial)
+  await button(page, 'Retry').click()
+  await expect(page.getByText('Requests complete')).toBeVisible()
+  const complete = page.url()
+  const event = page.getByRole('link', { name: /EP260321a 1 assessment/ })
+  const panel = page.getByRole('region', { name: 'Decision evidence' })
+  await page.getByRole('link', { name: 'Assess this lookup' }).click()
+  await event.click()
+  await page.getByRole('link', { name: /ZTFtest Disputed/ }).click()
+  const other = panel.getByRole('link', { name: /ZTFvariant/ })
+  await other.click({ timeout: 5000 })
+  await expect(page.locator('.measurement')).toContainText('ZTFvariant')
+  assert.equal(page.url(), complete + '&d=2&candid=123')
+  await page.goBack()
+  await expect(other).toBeFocused()
+  await page.getByText(/Earlier decisions/).click()
+  await page.getByRole('link', { name: /ZTFtest Unresolved/ }).click()
+  await expect(panel).toContainText('04:35:00 UTC')
+  await expect(other).toHaveCount(0)
+  await page.goto(complete)
+  await page.getByRole('link', { name: 'Assess with latest reports' }).click()
+  await event.click()
+  await page.getByRole('link', { name: /ZTFtest Unresolved/ }).click()
+  await expect(panel).toContainText('No eligible circle')
+  await expect(panel).not.toContainText(/Centre inside|Centre outside/)
+  const original = panel.getByRole('link', { name: 'Detection 123' })
+  await original.click({ timeout: 5000 })
+  await expect(page.locator('.measurement')).toContainText('ZTFtest')
+  assert.equal(page.url(), complete + '&d=1&candid=123')
+  await page.goBack()
+  await expect(original).toBeFocused()
+  await panel.getByRole('link', { name: /GCN 44075 · v1.*Claim/ }).click()
+  await expect(page.locator('#passage blockquote')).toContainText('9 arcsec')
 }
 
 async function exercise(browser, width, height, comparison = false, scripted = false) {
@@ -643,12 +940,41 @@ async function exercise(browser, width, height, comparison = false, scripted = f
     const page = await context.newPage()
     page.on('pageerror', () => errors.push('Page error'))
     await page.goto(origin)
+    if (scripted === 'variants') {
+      await disputedRows(page)
+      assert.deepEqual(errors, [])
+      console.log('Passed disputed and superseded lookup evidence at ' + width + '×' + height)
+      return
+    }
     if (scripted) {
-      const { empty, exact, second } = await lookups(page, width, dir, origin)
+      const { empty, exact, second, check } = await lookups(page, width, dir, origin)
       await server.stop()
       server = undefined
       server = await start(dir, port, true)
       await page.goto(origin)
+      await page.goto(check)
+      await expect(page.getByText('Circles are disjoint')).toBeVisible()
+      // The restarted synthetic clock gives two byte encodings of v1
+      // the same receipt time. The lower digest becomes representative.
+      const lookup = await page
+        .getByRole('link', { name: /Saved lookup · GCN 44075/ })
+        .getAttribute('href')
+      const originalSource = lookup.split('&fink=')[0]
+      const digest = new URLSearchParams(originalSource.slice(1)).get('report')
+      const earlier = { ...sample, version: '1', body: 'EP260321a: ' + sample.body }
+      await importFile(page, { body: earlier.body, ...earlier })
+      await expect(page.getByRole('status')).toContainText('44075')
+      const canonical = await page.getByRole('link', { name: /44075.*Version 1/ }).getAttribute('href')
+      assert.notEqual(new URLSearchParams(canonical.slice(1)).get('report'), digest)
+      await page.goto(origin + '/' + lookup)
+      await page.getByRole('link', { name: 'Assess with latest reports' }).click()
+      await page.getByRole('link', { name: /EP260321a 1 assessment/ }).click()
+      await page.getByRole('link', { name: /ZTFtest Disputed/ }).click()
+      await page.getByRole('link', { name: /GCN 44075 · v1.*Claim/ }).click()
+      await expect(page.locator('#passage blockquote')).toContainText(position)
+      assert.equal(page.url().split('&source=')[0], origin + '/' + originalSource)
+      await page.getByText('File and publication digests').click()
+      await expect(page.getByText(digest)).toBeVisible()
       await page.goto(exact)
       await expect(page.getByText('Detection ' + second)).toBeVisible()
       await page.goto(empty)
@@ -800,6 +1126,8 @@ async function exercise(browser, width, height, comparison = false, scripted = f
 await oversizedRestart()
 const browser = await chromium.launch()
 try {
+  await exercise(browser, 1280, 800, false, 'variants')
+  await exercise(browser, 390, 844, false, 'variants')
   await exercise(browser, 1280, 800, false, true)
   await exercise(browser, 390, 844, false, true)
   await exercise(browser, 1280, 800, true)

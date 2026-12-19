@@ -1,11 +1,13 @@
 //! The supplemental journal has its own checked schema. It holds no mutable
 //! pointer in the Circular store. A source publication stays immutable.
+mod assessment;
 mod event;
+pub use assessment::{Assessed, LookupPin};
 mod receipts;
 mod witnesses;
 
 use super::{Circulars, SqliteStore, digest, files, nonce, schema, timestamp};
-use crate::adapters::fink;
+use crate::adapters::{circulars::Reconciled, fink};
 use crate::app::{Profile, Result, StoreError, sync::*};
 use crate::core::{
     UtcTime,
@@ -38,7 +40,8 @@ pub struct Fink {
 
 impl SqliteStore<Circulars> {
     pub fn fink(&self, revision: &str, report_sha256: &str, mode: Mode) -> Result<Fink> {
-        self.open_fink(revision, report_sha256, mode, schema::open_with)
+        self.open_fink(revision, report_sha256, mode, schema::open_with, None)
+            .map(|(journal, _)| journal)
     }
 
     /// Resolve a saved view without opening a writable database. Only an
@@ -50,7 +53,7 @@ impl SqliteStore<Circulars> {
         mode: Mode,
         handle: Option<&str>,
     ) -> Result<Snapshot> {
-        let journal = self.open_fink(revision, report_sha256, mode, schema::existing)?;
+        let (journal, _) = self.open_fink(revision, report_sha256, mode, schema::existing, None)?;
         match handle {
             Some(id) => journal.read(id),
             None => journal.latest()?.ok_or(StoreError::UnknownRevision),
@@ -63,7 +66,8 @@ impl SqliteStore<Circulars> {
         report_sha256: &str,
         mode: Mode,
         open: fn(&std::path::Path, &Profile, &[&str]) -> Result<Connection>,
-    ) -> Result<Fink> {
+        visible: Option<(&str, UtcTime)>,
+    ) -> Result<(Fink, Reconciled)> {
         let cutoff: String = self
             .db
             .query_row(
@@ -73,6 +77,41 @@ impl SqliteStore<Circulars> {
             )
             .optional()?
             .ok_or(StoreError::UnknownRevision)?;
+        let root = self.dir.parent().ok_or(StoreError::Filesystem)?;
+        let connect = || {
+            open(
+                &root.join("fink.sqlite3"),
+                &PROFILE,
+                &[include_str!("001-fink.sql")],
+            )
+        };
+        // Check publication metadata before any report bytes, query plan
+        // or sealed lookup content. Verification still follows this gate.
+        let eligible = if let Some((handle, at)) = visible {
+            let bound = timestamp(at)?;
+            if cutoff > bound {
+                return Err(StoreError::UnknownRevision);
+            }
+            let db = connect()?;
+            if !db
+                .prepare(
+                    "SELECT 1 FROM events JOIN publications USING(handle)
+                 WHERE handle=? AND revision=? AND report=? AND synthetic=? AND received_at<=?",
+                )?
+                .exists(params![
+                    handle,
+                    revision,
+                    report_sha256,
+                    mode == Mode::Synthetic,
+                    bound
+                ])?
+            {
+                return Err(StoreError::UnknownRevision);
+            }
+            Some(db)
+        } else {
+            None
+        };
         let view = self.reconciled_cases(
             revision,
             cutoff.parse().map_err(|_| StoreError::InvalidRecord)?,
@@ -81,20 +120,21 @@ impl SqliteStore<Circulars> {
         if plan.seeds.is_empty() {
             return Err(StoreError::InvalidOperation);
         }
-        let root = self.dir.parent().ok_or(StoreError::Filesystem)?;
-        let db = open(
-            &root.join("fink.sqlite3"),
-            &PROFILE,
-            &[include_str!("001-fink.sql")],
-        )?;
-        Ok(Fink {
-            db,
-            dir: self.dir.clone(),
-            lock_path: root.join("fink.lock"),
-            revision: revision.into(),
-            mode,
-            plan,
-        })
+        let db = match eligible {
+            Some(db) => db,
+            None => connect()?,
+        };
+        Ok((
+            Fink {
+                db,
+                dir: self.dir.clone(),
+                lock_path: root.join("fink.lock"),
+                revision: revision.into(),
+                mode,
+                plan,
+            },
+            view,
+        ))
     }
 }
 

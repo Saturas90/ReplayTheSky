@@ -1,6 +1,7 @@
 //! One bounded request per connection. Never interpret a target as a filename.
 use httparse::{Request, Status};
 use replay_evidence::app::MAX_DATA_BYTES;
+use replay_evidence::core::UtcTime;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
@@ -11,8 +12,15 @@ pub struct Session {
     pub token: String,
 }
 
+pub struct SavedLookup {
+    pub revision: String,
+    pub report: String,
+    pub handle: String,
+    pub received: UtcTime,
+}
+
 pub enum Action {
-    Events(Option<String>),
+    Events(Option<String>, Option<SavedLookup>),
     Asset(usize),
     Import(Vec<u8>),
     Fink(Vec<u8>),
@@ -150,7 +158,7 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
         return Err(BAD_REQUEST);
     }
     if target == "/api/events" {
-        return Ok(Action::Events(None));
+        return Ok(Action::Events(None, None));
     }
     if let Some(tail) = target.strip_prefix("/api/fink/") {
         let mut parts = tail.split('/');
@@ -168,11 +176,40 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
         }
         return Err(MISSING);
     }
-    if let Some(revision) = target.strip_prefix("/api/events/")
-        && revision.len() == 32
-        && revision.bytes().all(|c| c.is_ascii_hexdigit())
-    {
-        return Ok(Action::Events(Some(revision.into())));
+    if let Some(tail) = target.strip_prefix("/api/events/") {
+        let Some((revision, lookup)) = tail.split_once("/lookup/") else {
+            if identifier(tail, 32) {
+                return Ok(Action::Events(Some(tail.into()), None));
+            }
+            return Err(MISSING);
+        };
+        let fields = lookup.split('/').collect::<Vec<_>>();
+        let [origin, report, handle, at] = fields.as_slice() else {
+            return Err(MISSING);
+        };
+        if !(revision == "latest" || identifier(revision, 32))
+            || !identifier(origin, 32)
+            || !identifier(report, 64)
+            || !identifier(handle, 32)
+            || at.len() > 30
+            || !at.ends_with('Z')
+        {
+            return Err(MISSING);
+        }
+        let received: UtcTime = at.parse().map_err(|_| MISSING)?;
+        if received.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true) != *at {
+            return Err(MISSING);
+        }
+        let pin = SavedLookup {
+            revision: (*origin).into(),
+            report: (*report).into(),
+            handle: (*handle).into(),
+            received,
+        };
+        return Ok(Action::Events(
+            (revision != "latest").then(|| revision.into()),
+            Some(pin),
+        ));
     }
     ASSETS
         .iter()

@@ -1,0 +1,120 @@
+//! Retrospective read. Both publications must be explicitly selected.
+//! No head, transport, write transaction or live variant index participates.
+use super::*;
+use crate::adapters::circulars;
+use crate::app::Repository;
+use crate::core::assessment::{self, Assessment, Selected};
+use serde::Serialize;
+
+#[derive(Clone, Copy)]
+pub struct LookupPin<'a> {
+    pub revision: &'a str,
+    pub report_sha256: &'a str,
+    pub mode: Mode,
+    pub handle: &'a str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assessed {
+    pub revision: String,
+    #[serde(flatten)]
+    pub view: Reconciled,
+    pub assessment: Assessment,
+    /// Receipt indices inside the lookup refer to its original publication.
+    /// This is the index of its same exact source in the selected prefix.
+    pub lookup_report: Option<usize>,
+    pub lookup: Option<Snapshot>,
+}
+
+impl SqliteStore<Circulars> {
+    /// Reassess the received prefix, optionally with one pinned refresh.
+    /// A later report revision can test previous candidates against a
+    /// correction. It cannot change which requests the refresh answered.
+    pub fn assessed_cases(
+        &self,
+        revision: &str,
+        cutoff: UtcTime,
+        pin: Option<LookupPin<'_>>,
+    ) -> Result<Assessed> {
+        let selected = if let Some(pin) = pin {
+            // A pin from another publication can contribute prior work
+            // only when its whole report membership belongs to this view.
+            if pin.revision!=revision && self.db.prepare(
+                "SELECT 1 FROM members prior WHERE prior.revision=?1 AND NOT EXISTS (
+                    SELECT 1 FROM members here WHERE here.revision=?2 AND here.operation=prior.operation)"
+            )?.exists(params![pin.revision,revision])? {
+                return Err(StoreError::UnknownRevision);
+            }
+            let (journal, original) = self.open_fink(
+                pin.revision,
+                pin.report_sha256,
+                pin.mode,
+                schema::existing,
+                Some((pin.handle, cutoff)),
+            )?;
+            let head = journal.load(pin.handle)?;
+            if head.at()? > cutoff {
+                return Err(StoreError::UnknownRevision);
+            }
+            Some((pin, journal, original))
+        } else {
+            None
+        };
+        let (view, scopes) = circulars::scoped(&self.read(revision, cutoff)?, cutoff)?;
+        let reports = &view.cases.reports;
+        let (assessment, lookup_report, lookup) = if let Some((pin, journal, original)) = selected {
+            // The plan authenticates the raw pin in its own publication.
+            // A later prefix may choose a different delivery of the very
+            // same document payload, with identical version-bound claims.
+            let source = &original.cases.reports[journal.plan.scope.report];
+            let report = reports
+                .iter()
+                .position(|r| {
+                    r.number == source.number && r.payload_sha256 == source.payload_sha256
+                })
+                .ok_or(StoreError::UnknownRevision)?;
+            let run = journal.restore(pin.handle, None)?;
+            let evaluation = run.evaluate(&journal.plan)?;
+            let mut witnesses = BTreeMap::new();
+            let mut times = BTreeMap::new();
+            for witness in &run.previous_variants {
+                let at = if let Some(&known) = times.get(&witness.handle) {
+                    known
+                } else {
+                    let at = journal.evidence(&witness.handle, false)?.at()?;
+                    times.insert(&witness.handle, at);
+                    at
+                };
+                witnesses.insert(witness.candid.clone(), at);
+            }
+            let selected = Selected {
+                evaluation: &evaluation,
+                original: &original.reconciliation,
+                report,
+                witnesses,
+            };
+            let assessment = if run.assessment_limited {
+                Assessment::new(true)
+            } else {
+                assessment::evaluate(reports, &view.reconciliation, scopes, Some(selected))
+            };
+            // Reverify every witness and its bytes before returning either
+            // the derived view or the pinned lookup.
+            (assessment, Some(report), Some(journal.snapshot(run)?))
+        } else {
+            (
+                assessment::evaluate(reports, &view.reconciliation, scopes, None),
+                None,
+                None,
+            )
+        };
+        Ok(Assessed {
+            revision: revision.into(),
+            view,
+            assessment,
+            lookup_report,
+            lookup,
+        })
+    }
+}

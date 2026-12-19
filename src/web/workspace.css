@@ -265,7 +265,8 @@ small {
   padding-left: 8px;
 }
 .analysis select,
-.lookup select {
+.lookup select,
+.case-view select {
   width: 100%;
   min-height: 44px;
   border-radius: 7px;

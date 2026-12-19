@@ -121,8 +121,12 @@ type Result = {
 }
 export type Saved = { data: Result; rows: Row[]; selection?: number; signal: AbortSignal }
 
-function route(target: Target, handle: string) {
+export function route(target: Target, handle: string) {
   return '#revision=' + target.revision + '&report=' + target.report + '&fink=' + handle
+}
+
+export function lookupKey(data: Result) {
+  return [data.revision, data.evaluation.scope.reportSha256, data.handle, data.receivedAt].join('/')
 }
 
 export async function readLookup(
@@ -199,7 +203,7 @@ function outcome({ outcome }: Attempt) {
 
 // The journal can hold thousands of rows. Keep just a window of choices and
 // the selected evidence in the DOM. An index distinguishes repeated keys.
-function inspect<T>(
+export function inspect<T>(
   name: string,
   items: T[],
   label: (item: T) => string,
@@ -588,6 +592,7 @@ function results(target: Target, saved: Saved) {
   let current = selection ?? 0
   function pin(index: number) {
     const url = base + '&d=' + index + '&candid=' + rows[index].d.candid
+    if (location.hash === url) return
     if (index === current) history.replaceState(null, '', url)
     else history.pushState(null, '', url)
     current = index
@@ -607,8 +612,8 @@ function results(target: Target, saved: Saved) {
     )
     group.append(detail)
   }
-  if (selection === undefined) history.replaceState(null, '', base)
-  else pin(selection)
+  if (selection !== undefined) pin(selection)
+  else if (location.hash !== base) history.replaceState(null, '', base)
   return group
 }
 
@@ -668,6 +673,22 @@ export function lookup(
     panel.append(permit)
   } else panel.append(el('small', 'Offline simulation · Temporary storage'))
   panel.append(el('small', '', 'lookup-notice'))
-  if (saved) panel.append(results(target, saved), journal(saved.data))
+  if (saved) {
+    const key = '&lookup=' + lookupKey(saved.data)
+    const choices = el('div', '', 'assess-actions')
+    choices.append(
+      link('Assess this lookup', '#revision=' + target.revision + key),
+      link('Assess with latest reports', '#revision=latest' + key),
+      el('small', 'Use only these saved replies. No new request.'),
+    )
+    panel.append(results(target, saved), choices, journal(saved.data))
+    for (const action of choices.querySelectorAll('a')) {
+      if (history.state?.lookup === location.hash && history.state.assess === action.hash)
+        action.id = 'return'
+      action.addEventListener('click', () =>
+        history.replaceState({ lookup: location.hash, assess: action.hash }, ''),
+      )
+    }
+  }
   return panel
 }

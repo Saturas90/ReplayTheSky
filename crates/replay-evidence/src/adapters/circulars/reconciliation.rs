@@ -5,7 +5,7 @@ use crate::app::{Input, Result, StoreError};
 use crate::core::{
     UtcTime,
     reconciliation::{Analysis, Edition, Location, Pairing, Status, evaluate},
-    reports::{Cases, Reading, Span, discrepancies},
+    reports::{Cases, Reading, Report, Span, discrepancies},
 };
 use serde::Serialize;
 
@@ -80,16 +80,25 @@ pub(super) fn pairing(
 }
 
 pub(crate) fn reconcile(inputs: &[Input], cutoff: UtcTime) -> Result<Reconciled> {
+    reconcile_with(inputs, cutoff, |_, _, _| Ok(()))
+}
+
+pub(super) fn reconcile_with(
+    inputs: &[Input],
+    cutoff: UtcTime,
+    mut visit: impl FnMut(&Report, Option<&str>, Option<&Pairing>) -> Result<()>,
+) -> Result<Reconciled> {
     // The full body is available only during decoding. Keep its verified
     // pairing, then borrow the remaining fields from the finished reports.
     let mut pairings = Vec::new();
     let cases = replay_with(inputs, cutoff, |r, body| {
-        pairings.push(
-            r.subject
-                .as_deref()
-                .zip(body)
-                .and_then(|(subject, body)| pairing(subject, body, &r.claims, &r.number, false)),
-        );
+        let pair = r
+            .subject
+            .as_deref()
+            .zip(body)
+            .and_then(|(subject, body)| pairing(subject, body, &r.claims, &r.number, false));
+        visit(r, body, pair.as_ref())?;
+        pairings.push(pair);
         Ok(())
     })?;
     let editions = cases

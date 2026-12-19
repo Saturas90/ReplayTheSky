@@ -1,8 +1,10 @@
 import './workspace.css'
-import { el, link, utc, fold, coordinates, decimal, request } from './workspace-dom'
-import { lookup, readLookup, type Saved, type Target } from './workspace-fink'
+import './workspace-assessment.css'
+import { el, link, utc, fold, coordinates, decimal, request, routeTo } from './workspace-dom'
+import { lookup, lookupKey, readLookup, type Saved, type Target } from './workspace-fink'
+import { casesAt, caseRoute, savedCaseLink, type Assessment } from './workspace-assessment'
 
-type Span = { field: string; role: string; start: number; end: number; text: string }
+export type Span = { field: string; role: string; start: number; end: number; text: string }
 type Position = {
   raDeg: number
   decDeg: number
@@ -56,7 +58,7 @@ type Cases = {
   reports: Circular[]
 }
 
-type Anchor = { report: number; claim: number }
+export type Anchor = { report: number; claim: number }
 type Work = {
   origin: Anchor
   at: string
@@ -89,9 +91,12 @@ const change = {
   withdrawn: 'Support withdrawn',
   superseded: 'Comparison superseded',
 }
-type Received = {
+export type Received = {
   revision: string
   finkMode: Target['mode']
+  assessment: Assessment
+  lookup: Saved['data'] | null
+  lookupReport: number | null
   cases: Cases
   currentTriggerDiscrepancies: string[]
   reconciliation: {
@@ -262,11 +267,6 @@ function provenance(report: Circular, cases: Cases) {
   return aside
 }
 
-function routeTo(snapshot: Received, index: number, anchor?: string | number) {
-  const href = '#revision=' + snapshot.revision + '&report=' + snapshot.cases.reports[index].sha256
-  return anchor === undefined ? href : href + '&source=' + anchor
-}
-
 function version(report: Circular) {
   return report.version === null ? 'Version unknown' : 'Version ' + report.version
 }
@@ -310,19 +310,44 @@ function evidence(snapshot: Received, index: number, anchor?: string, saved?: Sa
     el('h1', report.subject?.trim() ? report.subject : 'Untitled report'),
   )
   versionLinks(snapshot, index)
-  const discussion = [...analysis.discussions, ...analysis.historicalDiscussions].find(
-    (d) => d.report === index,
-  )
+  const pairing = snapshot.assessment.links[index]
+  const discussion =
+    pairing ??
+    [...analysis.discussions, ...analysis.historicalDiscussions].find((d) => d.report === index)
   if (discussion) {
     const context = el('section', '', 'discussion')
+    const contested =
+      status === 'conflict' ||
+      status === 'unordered' ||
+      snapshot.assessment.withheldDiscussions.includes(index)
     context.append(
-      el('h2', status === 'current' ? 'Shared discussion' : 'Earlier discussion'),
+      el(
+        'h2',
+        pairing?.joined === false
+          ? 'Separate discussions'
+          : contested
+            ? 'Contested discussion'
+            : status === 'current'
+              ? 'Shared discussion'
+              : 'Earlier discussion',
+      ),
       el('p', discussion.events.join(' · ') + ' · No physical confirmation.'),
       el('blockquote', discussion.context.text),
       source(discussion.context),
     )
     if (anchor === 'discussion') context.id = 'passage'
     view.append(context)
+  }
+  const withdrawal = snapshot.assessment.withdrawals[index]
+  if (withdrawal) {
+    const item = el('section', '', 'discussion')
+    item.append(
+      el('h2', 'Reported withdrawal'),
+      el('blockquote', withdrawal.passage.text),
+      source(withdrawal.passage),
+    )
+    if (anchor === 'withdrawal') item.id = 'passage'
+    view.append(item)
   }
   const columns = el('div', '', 'columns')
   const claims = el('article')
@@ -358,13 +383,13 @@ function evidence(snapshot: Received, index: number, anchor?: string, saved?: Sa
   } else if (saved) throw Error()
   for (const [i, claim] of report.claims.entries()) {
     const item = reading(claim, work.get(i), analysis, saved)
-    if (anchor === String(i) && ['position', 'measurement'].includes(claim.kind)) item.id = 'passage'
+    if (anchor === String(i)) item.id = 'passage'
     if (['event', 'instrument', 'reference'].includes(claim.kind)) names.push(item)
     else claims.append(item)
   }
   if (names.length) {
     const details = fold('Names, instruments and citations (' + names.length + ')', ...names)
-    details.open = names.length === report.claims.length
+    details.open = names.length === report.claims.length || names.some((item) => item.id === 'passage')
     claims.append(details)
   }
   if (!report.claims.length) {
@@ -544,7 +569,71 @@ function comparisons(snapshot: Received) {
   view.append(section)
 }
 
-function render(snapshot: Snapshot, selected: string, previous: string, anchor?: string, saved?: Saved) {
+// Rust supplies ordered changes keyed by two report/claim anchors. Keep
+// earlier pairs until their withdrawal or replacement, including changes
+// in the opening batch. Removing the trailing Z preserves the exact order
+// of UTC instants with and without fractional seconds, beyond JS Date.
+function positionsAt(history: Received['reconciliation']['history'], at: string) {
+  const active = new Map<string, Comparison>()
+  const cutoff = at.slice(0, -1)
+  for (const change of history) {
+    if (change.at.slice(0, -1) > cutoff) break
+    const { first, second } = change.evidence
+    const key = [first.report, first.claim, second.report, second.claim].join('/')
+    if (change.state === 'withdrawn' || change.state === 'superseded') active.delete(key)
+    else active.set(key, change.evidence)
+  }
+  return [...active.values()]
+}
+
+// Show only comparisons supplied by Rust for these exact member names.
+function relatedPositions(snapshot: Received, event: Assessment['events'][number]) {
+  const { work, comparisons, history, comparisonLimitReached } = snapshot.reconciliation
+  if (comparisonLimitReached)
+    return el('p', 'Position comparisons unavailable. The comparison limit was reached.', 'warning')
+  const names = new Map(
+    work.map((item) => [[item.origin.report, item.origin.claim].join('/'), item.event]),
+  )
+  const scoped = (anchor: Anchor) =>
+    event.members.includes(names.get([anchor.report, anchor.claim].join('/')) ?? '')
+  const pairs = (event.closedAt ? positionsAt(history, event.openedAt) : comparisons).filter(
+    (pair) => scoped(pair.first) && scoped(pair.second),
+  )
+  if (!pairs.length) return
+  const panel = el('div', '', 'analysis related-positions')
+  panel.append(
+    el('h2', event.closedAt ? 'Positions at opening' : 'Current positions'),
+    inspect(
+      'Event positions',
+      pairs,
+      (pair) =>
+        'GCN ' +
+        snapshot.cases.reports[pair.first.report].number +
+        ' / GCN ' +
+        snapshot.cases.reports[pair.second.report].number,
+      (pair) => comparison(snapshot, pair),
+      window.history.state?.caseRoute === location.hash ? window.history.state.instrument : 0,
+    ),
+  )
+  return panel
+}
+
+type CaseLink = {
+  revision?: string
+  pin?: string
+  eventId?: string
+  decision?: string
+  observation?: string
+}
+
+function render(
+  snapshot: Snapshot,
+  selected: string,
+  previous: string,
+  anchor?: string,
+  saved?: Saved,
+  { eventId, decision, observation }: CaseLink = {},
+) {
   const { revision, cases } = snapshot
   if (!cases) {
     view.append(empty.content.cloneNode(true))
@@ -556,7 +645,7 @@ function render(snapshot: Snapshot, selected: string, previous: string, anchor?:
     !cases.reports.every((r) => decimal.test(r.number) && /^[a-f0-9]{64}$/.test(r.sha256))
   )
     throw Error()
-  const route = '#revision=' + revision
+  const route = caseRoute(snapshot)
   const { reconciliation: analysis, currentTriggerDiscrepancies } = snapshot
   const index = cases.reports.findIndex((r) => r.sha256 === selected)
   const report = cases.reports[index]
@@ -566,8 +655,28 @@ function render(snapshot: Snapshot, selected: string, previous: string, anchor?:
     history.replaceState(null, '', route)
     error.textContent = 'Report unavailable in this revision.'
   }
+  const event =
+    !snapshot.assessment.limited && eventId
+      ? snapshot.assessment.events.find((item) => item.id === eventId)
+      : undefined
+  if (eventId && !event) {
+    history.replaceState(null, '', route)
+    error.textContent = 'Event unavailable in this view.'
+  }
+  const choice = snapshot.assessment.decisions[Number(decision)]
+  if (
+    decision &&
+    event &&
+    (choice?.caseId !== event.id ||
+      (observation && Number(observation) >= choice.observations.length + choice.uncompared.length))
+  ) {
+    history.replaceState(null, '', route + '&event=' + event.id)
+    error.textContent = 'Decision unavailable for this event.'
+    decision = undefined
+    observation = undefined
+  }
   const bar = el('div', '', 'bar')
-  if (report) bar.append(link('← Events', route))
+  if (report || event) bar.append(link('← Events', route))
   bar.append(
     el('span', 'Revision ' + revision.slice(0, 8), 'revision'),
     el('span', 'Received by ' + utc(cases.cutoff)),
@@ -588,7 +697,18 @@ function render(snapshot: Snapshot, selected: string, previous: string, anchor?:
     }
     return
   }
-  view.append(el('h1', 'Events'), el('p', 'Reconstructed from local receipts.'))
+  if (!event) view.append(el('h1', 'Events'))
+  if (event && decision) active = location.hash
+  view.append(
+    casesAt(snapshot, {
+      event,
+      decision,
+      previous,
+      observation: Number(observation ?? 0),
+      positions: event && !decision ? relatedPositions(snapshot, event) : undefined,
+    }),
+  )
+  if (event) return
   comparisons(snapshot)
   const discussions = new Map([
     ...analysis.discussions.map((d) => [d.report, 'Shared discussion'] as const),
@@ -611,7 +731,7 @@ function render(snapshot: Snapshot, selected: string, previous: string, anchor?:
     rows.append(li)
     if (item.sha256 === previous && !view.querySelector('#return')) row.id = 'return'
   }
-  view.append(rows)
+  view.append(el('h2', 'Circulars'), rows)
 }
 
 function enableImport() {
@@ -637,15 +757,26 @@ async function load(message = '') {
   const fragment = location.hash
   let unavailable = Boolean(fragment)
   const parsed =
-    /^#revision=([0-9a-f]{32})(?:&report=([0-9a-f]{64})(?:&source=(discussion|[0-9]{1,3})|&fink=(latest|[0-9a-f]{32})(?:&(d|row)=(\d{1,5})&candid=(\d{1,128}))?)?)?$/.exec(
+    /^#revision=([0-9a-f]{32})&report=([0-9a-f]{64})(?:&source=(discussion|withdrawal|[0-9]{1,3})|&fink=(latest|[0-9a-f]{32})(?:&(d|row)=(\d{1,5})&candid=(\d{1,128}))?)?$/.exec(
       fragment,
     )
+  const selection =
+    /^#revision=(?<revision>[0-9a-f]{32}|latest)(?:&lookup=(?<pin>[0-9a-f]{32}\/[0-9a-f]{64}\/[0-9a-f]{32}\/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z))?(?:&event=(?<eventId>[0-9a-f]{64})(?:&decision=(?<decision>0|[1-9]\d{0,3})(?:&observation=(?<observation>0|[1-9]\d{0,4}))?)?)?$/.exec(
+      fragment,
+    )?.groups
+  const revision = parsed?.[1] ?? selection?.revision
+  const pin = selection?.pin
   try {
-    if (fragment && !parsed) {
+    if ((fragment && !revision) || (revision === 'latest' && selection?.decision)) {
       history.replaceState(null, '', '/')
       throw Error()
     }
-    const result = await fetch('/api/events' + (parsed ? '/' + parsed[1] : ''), {
+    const path = pin
+      ? '/' + revision + '/lookup/' + pin
+      : revision && revision !== 'latest'
+        ? '/' + revision
+        : ''
+    const result = await fetch('/api/events' + path, {
       ...request,
       signal: controller.signal,
     })
@@ -658,9 +789,21 @@ async function load(message = '') {
     if (!result.ok) throw Error()
     const snapshot: Snapshot = await result.json()
     if (current !== generation) return
-    if (parsed && snapshot.revision !== parsed[1]) throw Error()
+    if (revision && revision !== 'latest' && snapshot.revision !== revision) throw Error()
     if (snapshot.revision !== null && !/^[0-9a-f]{32}$/.test(snapshot.revision)) throw Error()
-    if (!parsed && snapshot.revision) history.replaceState(null, '', '#revision=' + snapshot.revision)
+    if (snapshot.cases) {
+      if (
+        snapshot.lookup
+          ? lookupKey(snapshot.lookup) !== pin || snapshot.lookup.mode !== snapshot.finkMode
+          : pin
+      )
+        throw Error()
+      if (!revision || revision === 'latest')
+        history.replaceState(null, '', caseRoute(snapshot, selection?.eventId))
+    } else if (fragment) {
+      history.replaceState(null, '', '/')
+      throw Error()
+    }
     let saved: Saved | undefined
     if (parsed?.[4] && snapshot.cases) {
       try {
@@ -683,27 +826,34 @@ async function load(message = '') {
       }
       if (current !== generation) return
     }
-    render(snapshot, parsed?.[2] ?? '', previous, parsed?.[3], saved)
+    render(snapshot, parsed?.[2] ?? '', previous, parsed?.[3], saved, selection)
     token = result.headers.get('x-import-token') ?? ''
     enableImport()
     status.textContent = message
     const focus =
       view.querySelector<HTMLElement>('#return, #passage') ??
+      view.querySelector<HTMLElement>('#decision') ??
       (saved && view.querySelector<HTMLElement>('#lookup')) ??
       view.querySelector('h1')!
     if (focus.id !== 'return') focus.tabIndex = -1
     focus.focus({ preventScroll: true })
     if (focus.id === 'passage') focus.scrollIntoView({ block: 'center' })
     else if (focus.id === 'return') focus.scrollIntoView({ block: 'nearest' })
-    else if (focus.id === 'lookup' && !message) focus.scrollIntoView({ block: 'start' })
+    else if (
+      (focus.id === 'lookup' && !message) ||
+      (focus.id === 'decision' && matchMedia('(max-width: 850px)').matches)
+    )
+      focus.scrollIntoView({ block: 'start' })
     else window.scrollTo(0, 0)
   } catch {
     if (current !== generation) return
     controller.abort()
     view.replaceChildren(link('Open latest events', '/'))
-    error.textContent = unavailable
-      ? 'Revision unavailable. Check that the local workspace is running and the saved evidence is intact.'
-      : 'Could not load events. Check the local workspace and retry.'
+    error.textContent = pin
+      ? 'Assessment unavailable. Check the pinned lookup and report revision.'
+      : unavailable
+        ? 'Revision unavailable. Check that the local workspace is running and the saved evidence is intact.'
+        : 'Could not load events. Check the local workspace and retry.'
     if (token) error.textContent += ' You can import the original file again.'
     status.textContent = ''
   }
@@ -815,4 +965,13 @@ picker.addEventListener('change', () => {
   if (file) void upload(file)
 })
 window.addEventListener('hashchange', () => void load())
+// Checking an unchanged publication leaves two identical pinned URLs.
+// Back then changes only the history state, with no hashchange to reload.
+window.addEventListener('popstate', () => {
+  const root = view.querySelector<HTMLElement>('.case-view')
+  if (root) savedCaseLink(root)?.focus()
+})
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') view.querySelector<HTMLAnchorElement>('#close-decision')?.click()
+})
 void load()

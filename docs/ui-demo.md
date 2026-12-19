@@ -24,6 +24,10 @@ Select a current report with a qualified search cone or ZTF name and check the c
 
 The Fink view is limited to the available response. Coverage and the live time scale are unconfirmed, so it cannot establish historical availability. The HTTPS transport uses a fixed Fink destination and public IPv4. Offline tests use synthetic responses. Live service behavior remains unverified.
 
+To inspect an older saved lookup deliberately, open the saved results for the relevant report and follow **Earlier evidence** on a detection when offered. The link opens that saved lookup and its identified detection. Choose **Assess this lookup**, open the event and select a candidate to inspect its decision evidence. Expand **Earlier decisions** to revisit an earlier decision. **Assess with latest reports** combines the selected lookup with the latest reports. Browser Back returns to the preceding view. These actions read saved data and do not request a refresh.
+
+Assessments retain supporting and opposing evidence, alternatives and reasons for changes where the stored inputs support them. Source and detection links lead back to their evidence. Recognition is deliberately narrow. For example, an explicit withdrawal must match the supported wording and identify the object, Circular and version. Other wording can remain unresolved. Geometric agreement and report claims do not establish physical identity.
+
 For the separate offline Case B reconstruction, run `cargo run --locked --offline --example case_b` from `crates/replay-evidence`. It uses attributed source paraphrases and separately labelled synthetic controls and receipts. It makes no actual network request.
 
 ## Optional data

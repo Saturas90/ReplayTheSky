@@ -1,6 +1,8 @@
 //! Offline GCN Circulars. A file has no requested identity. An explicit
 //! number is checked against the very same decoder before publication.
+mod assessment;
 pub mod case_b;
+pub(crate) use assessment::scoped;
 mod decode;
 mod grammar;
 mod reconciliation;

@@ -4,7 +4,7 @@ mod facts;
 mod files;
 mod schema;
 mod sync;
-pub use sync::Fink;
+pub use sync::{Assessed, Fink, LookupPin};
 #[cfg(test)]
 mod tests;
 

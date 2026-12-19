@@ -201,7 +201,7 @@ fn conflicts<'a>(work: &[Work<'a>], previous: &BTreeSet<&str>) -> BTreeSet<&'a s
 impl Measurement {
     /// Keep replay comparisons and the durable scientific variant index in
     /// agreement. Row offsets and raw decimal spellings are provenance.
-    pub(crate) fn science(&self) -> impl Serialize + Eq + '_ {
+    pub(crate) fn science(&self) -> impl Serialize + Ord + '_ {
         let metadata = self
             .metadata
             .iter()

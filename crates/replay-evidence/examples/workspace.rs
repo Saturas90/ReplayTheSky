@@ -8,11 +8,11 @@ mod lookups;
 #[path = "workspace/scripted.rs"]
 mod scripted;
 
-use http::{ASSETS, Action, Session, receive, reject, respond};
+use http::{ASSETS, Action, SavedLookup, Session, receive, reject, respond};
 use lookups::Provider;
 use replay_evidence::adapters::{
-    circulars::{Circulars, Reconciled},
-    sqlite::SqliteStore,
+    circulars::Circulars,
+    sqlite::{Assessed, LookupPin, SqliteStore},
 };
 use replay_evidence::app::sync::Mode;
 use replay_evidence::app::{MAX_DATA_BYTES, Repository, Result, Status, StoreError};
@@ -34,11 +34,10 @@ struct Workspace {
 
 #[derive(serde::Serialize)]
 struct Snapshot {
-    revision: String,
     #[serde(rename = "finkMode")]
     fink_mode: Mode,
     #[serde(flatten)]
-    view: Reconciled,
+    view: Assessed,
 }
 
 fn load(root: &Path, path: &str) -> io::Result<Vec<u8>> {
@@ -57,13 +56,16 @@ fn load(root: &Path, path: &str) -> io::Result<Vec<u8>> {
 }
 
 impl Workspace {
-    fn events(&self, revision: Option<String>) -> Result<Vec<u8>> {
+    fn events(&self, revision: Option<String>, lookup: Option<SavedLookup>) -> Result<Vec<u8>> {
         let store = self.store.lock().map_err(|_| StoreError::Database)?;
         let revision = match revision {
             Some(handle) => handle,
             None => match store.latest()? {
                 Some(handle) => handle,
-                None => return Ok(br#"{"revision":null,"cases":null}"#.to_vec()),
+                None if lookup.is_none() => {
+                    return Ok(br#"{"revision":null,"cases":null}"#.to_vec());
+                }
+                None => return Err(StoreError::UnknownRevision),
             },
         };
         // Use the received-time boundary of this publication, even after a
@@ -72,9 +74,21 @@ impl Workspace {
             .as_str()
             .and_then(|at| at.parse().ok())
             .ok_or(StoreError::InvalidRecord)?;
-        let view = store.reconciled_cases(&revision, cutoff)?;
+        // A selected lookup may have arrived after its source publication.
+        // The later of these two boundaries admits only the pinned members
+        // and the selected lookup. Never substitute another refresh.
+        let cutoff = lookup.as_ref().map_or(cutoff, |p| p.received.max(cutoff));
+        let pin = lookup.as_ref().map(|p| LookupPin {
+            revision: &p.revision,
+            report_sha256: &p.report,
+            mode: self.provider.mode(),
+            handle: &p.handle,
+        });
+        let view = store.assessed_cases(&revision, cutoff, pin)?;
+        if view.lookup.as_ref().map(|run| run.received_at) != lookup.map(|p| p.received) {
+            return Err(StoreError::UnknownRevision);
+        }
         Ok(serde_json::to_vec(&Snapshot {
-            revision,
             fink_mode: self.provider.mode(),
             view,
         })?)
@@ -108,7 +122,7 @@ impl Workspace {
             Some(Action::Asset(i)) => {
                 respond(&mut stream, "200 OK", ASSETS[i].2, None, &self.assets[i])
             }
-            Some(Action::Events(revision)) => match self.events(revision) {
+            Some(Action::Events(revision, pin)) => match self.events(revision, pin) {
                 Ok(data) => respond(
                     &mut stream,
                     "200 OK",

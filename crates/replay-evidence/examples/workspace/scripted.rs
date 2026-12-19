@@ -59,6 +59,27 @@ impl Transport for Script {
         let located = br#"[{"i:objectId":"ZTFtest","i:candid":123,"i:jd":2461121.82,
             "i:fid":1,"i:ra":149.9287,"i:dec":0.41845,"i:magpsf":19.8}]"#;
         match (self.action, self.step, request.query, request.page) {
+            // A spatial row between two named histories. The final history
+            // contests the same detection key only after an explicit retry.
+            (1, 1, Lookup::Cone(circle), 1) if circle.radius_arcsec() == "9" => {
+                page(cone.to_vec(), PageState::Last, None)
+            }
+            (1, 2, Lookup::History(object), 1) if object.as_str() == "ZTFfirst" => {
+                let bytes = br#"[{"i:objectId":"ZTFfirst","i:candid":122,"i:jd":2461121.82,
+                    "i:fid":1,"i:ra":149.92,"i:dec":0.41,"i:magpsf":17}]"#;
+                page(bytes.to_vec(), PageState::Last, None)
+            }
+            (1, 3, Lookup::History(object), 1) if object.as_str() == "ZTFtest" => {
+                page(located.to_vec(), PageState::Last, None)
+            }
+            (1, 4, Lookup::History(object), 1) if object.as_str() == "ZTFvariant" => {
+                failure(Failure::Timeout)
+            }
+            (2, 5, Lookup::History(object), 1) if object.as_str() == "ZTFvariant" => {
+                let bytes = br#"[{"i:objectId":"ZTFvariant","i:candid":123,"i:jd":2461121.82,
+                    "i:fid":1,"i:ra":149.92,"i:dec":0.41,"i:magpsf":18}]"#;
+                page(bytes.to_vec(), PageState::Last, None)
+            }
             (1, 1, Lookup::Cone(_), 1) => page(b"[]".to_vec(), PageState::Last, None),
             (2, 2, Lookup::Cone(_), 1) => page(cone.to_vec(), PageState::Last, None),
             (2, 3, Lookup::History(object), 1) if object.as_str() == "ZTFtest" => {

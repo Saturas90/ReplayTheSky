@@ -131,7 +131,7 @@ impl Edition<'_> {
 }
 
 #[derive(Default)]
-struct Chain<'a> {
+pub(super) struct Chain<'a> {
     // All keys are scoped to this document. The token stays exact, even
     // when distinct strings tie numerically.
     seen: BTreeMap<(Option<&'a str>, Option<UtcTime>), usize>,
@@ -142,7 +142,11 @@ struct Chain<'a> {
 }
 
 impl<'a> Chain<'a> {
-    fn accept(&mut self, reports: &'a [Edition<'_>], i: usize, status: &mut [Status]) {
+    pub(super) fn leaders(&self) -> impl Iterator<Item = usize> + '_ {
+        self.newest.iter().flatten().copied()
+    }
+
+    pub(super) fn accept(&mut self, reports: &'a [Edition<'_>], i: usize, status: &mut [Status]) {
         let report = &reports[i];
         let edited = if report.version.is_none() {
             report.edited_on
