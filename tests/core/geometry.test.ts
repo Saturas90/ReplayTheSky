@@ -9,12 +9,58 @@ test.each([
   [303.73743, 81.77884, 303.7429, 81.7794, 3.463],
   [359.999, 0, 0.001, 0, 7.2],
   [0, 90, 135, 90, 0],
+  [0, 89.999999, 180, 89.999999, 0.0072],
   [0, 0, 180, 0, 648000],
 ])('angular separation from (%d,%d) to (%d,%d)', (a, b, c, d, expected) => {
   const first = { raDeg: a, decDeg: b },
     second = { raDeg: c, decDeg: d }
   expect(Math.abs(separation(first, second) - expected)).toBeLessThan(0.01)
   expect(separation(second, first)).toBeCloseTo(expected, 3)
+  expect(separation(first, second)).toBeCloseTo(separation(second, first), 8)
+})
+
+const rightAscension = fc.integer({ min: 0, max: 359_999_999 }).map((n) => n / 1e6)
+const direction = fc.record({
+  raDeg: rightAscension,
+  decDeg: fc.integer({ min: -90_000_000, max: 90_000_000 }).map((n) => n / 1e6),
+})
+
+test.each([-90, 90])('RA is immaterial at declination %d', async (decDeg) => {
+  const pole = { raDeg: 0, decDeg }
+  await fc.assert(
+    fc.property(rightAscension, direction, (raDeg, other) => {
+      const samePole = { raDeg, decDeg }
+      expect(separation(pole, samePole)).toBe(0)
+      const distance = separation(pole, other)
+      expect(separation(samePole, other)).toBe(distance)
+      expect(separation(other, samePole)).toBe(distance)
+      expect(distance).toBeCloseTo(Math.abs(decDeg - other.decDeg) * 3600, 8)
+    }),
+    {
+      examples: [
+        [135, { raDeg: 90, decDeg: 89.999999 }],
+        [180, { raDeg: 0, decDeg: -decDeg }],
+      ],
+    },
+  )
+})
+
+test('separation is symmetric and bounded for arbitrary directions, antipodes and close pairs', async () => {
+  await fc.assert(
+    fc.property(direction, direction, fc.integer({ min: 1, max: 999 }), (a, b, nanoDeg) => {
+      const antipode = { raDeg: (a.raDeg + 180) % 360, decDeg: -a.decDeg }
+      const offset = nanoDeg / 1e9
+      const near = { ...a, decDeg: a.decDeg + (a.decDeg > 0 ? -offset : offset) }
+      for (const other of [b, antipode, near]) {
+        const distance = separation(a, other)
+        expect(distance).toBeGreaterThanOrEqual(0)
+        expect(distance).toBeLessThanOrEqual(648000)
+        expect(separation(other, a)).toBeCloseTo(distance, 8)
+      }
+      expect(separation(a, antipode)).toBeCloseTo(648000, 8)
+      expect(separation(a, near)).toBeCloseTo(offset * 3600, 8)
+    }),
+  )
 })
 
 test('north is up, increasing RA points left and the back hemisphere is clipped', () => {

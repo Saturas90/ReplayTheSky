@@ -39,4 +39,4 @@ The implementation plan was approved at Git blob `8b06385be93718237bf34ef77f5250
 
 ## Implementation status
 
-Unit 2 complete. Round 1 closed with no findings, snapshot `u2-r1/`. `npm run check` passed 18 tests. Next is unit 3, spherical geometry. The register is IN_PROGRESS.
+Unit 3 complete. Round 1 closed with no findings, snapshot `u3-r1/`. `npm run check` passed 22 tests. Next is unit 4, validation and the search decision. The register is IN_PROGRESS.

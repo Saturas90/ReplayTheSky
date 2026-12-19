@@ -103,3 +103,7 @@ Base `384579f`. A misformatted A1 file in an isolated copy escaped the old path 
 ### [x] 2. Shared lossless decoding
 
 Base `41534d4`. The parser collapsed equal duplicate members, and numeric conversion merged adjacent IDs and rounded the over-limit radius to 20. `npm test -- tests/core/adapter.test.ts` passed 10 tests covering the shared decoder and demo caller. Prettier on the three owned TypeScript files, project-wide ESLint and TypeScript checks passed. Independent review found no issues. `npm run check` passed all 18 tests.
+
+### [x] 3. Geometry controls
+
+Base `4852506`. An initial counterexample run reported two unhandled promise errors. After awaiting the generated cases, `npm test -- tests/core/geometry.test.ts tests/core/adapter.test.ts` showed two failures on the old geometry (seeds `1598638882` and `-1111783461`). A shared pole at RA 0° and 135° now yields exactly zero instead of a residual of about 2.33 × 10⁻¹¹ arcsec. The same command passed all 22 tests including generated containment boundaries. Prettier on the three owned files, project-wide ESLint and TypeScript checks passed. Independent review found no issues. `npm run check` passed 22 tests.

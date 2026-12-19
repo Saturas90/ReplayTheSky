@@ -3,11 +3,13 @@ import { mkdirSync, mkdtempDisposableSync, readFileSync, writeFileSync } from 'n
 import { get } from 'node:http'
 import { join, resolve } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
+import * as fc from 'fast-check'
 import { LosslessNumber } from 'lossless-json'
 import { expect, test } from 'vitest'
 import { loadDemo } from '../../src/adapters/demo'
 import { decodeJson } from '../../src/adapters/json'
 import { createDemoServer } from '../../src/app/http'
+import { separation } from '../../src/core/angles'
 import { snapshot } from '../../src/core/snapshot'
 
 const facts = readFileSync('fixtures/ui/replay.json', 'utf8')
@@ -22,7 +24,7 @@ function directory() {
   return mkdtempDisposableSync(join(root, 'adapter-test-'))
 }
 
-test('a clean checkout has a bounded demo with inclusive changes and reversible steps', () => {
+test('a clean checkout has a bounded demo with inclusive changes and reversible steps', async () => {
   using tmp = directory()
   const { replay } = loadDemo(tmp.path)
   const first = Date.parse('2026-03-21T13:02:00Z')
@@ -52,6 +54,20 @@ test('a clean checkout has a bounded demo with inclusive changes and reversible 
   const last = snapshot(replay, followup, 'next').events[0]
   expect(last.detections.map((d) => d.candid)).toEqual([firstId, otherId])
   expect(last.reports.at(-1)?.mention?.candid).toBe(firstId)
+
+  const centre = replay.reports[1].positions[0]
+  const { observation } = replay.measurements[0]
+  observation.raDeg = centre.raDeg
+  await fc.assert(
+    fc.property(fc.integer({ min: 1, max: 19_999_999 }), (microArcsec) => {
+      observation.decDeg = centre.decDeg + microArcsec / 3_600_000_000
+      const distance = separation(centre, observation)
+      centre.radiusArcsec = distance
+      expect(snapshot(replay, delivery).events[0].detections[0].inside).toBe(true)
+      centre.radiusArcsec = distance - Number.EPSILON * distance
+      expect(snapshot(replay, delivery).events[0].detections[0].inside).toBe(false)
+    }),
+  )
 })
 
 test('changing future measurements, dates, labels and IDs leaves the earlier response identical', () => {
