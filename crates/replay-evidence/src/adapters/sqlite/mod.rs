@@ -554,4 +554,14 @@ impl SqliteStore<Circulars> {
     pub fn cases(&self, revision: &str, cutoff: UtcTime) -> Result<crate::core::reports::Cases> {
         circulars::replay(&self.read(revision, cutoff)?, cutoff)
     }
+
+    /// Retrospective interpretation of the same pinned prefix. The published
+    /// report-only run and its stored extractor profile remain unchanged.
+    pub fn reconciled_cases(
+        &self,
+        revision: &str,
+        cutoff: UtcTime,
+    ) -> Result<circulars::Reconciled> {
+        circulars::reconcile(&self.read(revision, cutoff)?, cutoff)
+    }
 }

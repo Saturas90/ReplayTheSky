@@ -18,7 +18,9 @@ Open http://127.0.0.1:4183/ on the same machine. `npm run demo:rust` is an alias
 
 After the setup above, run `npm run start` and open http://127.0.0.1:4173/ on the same machine. Choose **Import** and select a local GCN Circular JSON file. Open the resulting revision in **Events**, then inspect its evidence and source passage. Bookmark the revision link. To return to the same view after stopping the server with Ctrl+C, run `npm run start` again and open the bookmark. The persistent workspace is separate from the demo on port 4183.
 
-Extraction uses a bounded grammar and can leave unsupported or ambiguous statements unresolved. A local receipt supports received-time replay. Historical availability and physical identity require separate evidence. Network import by GCN number and refresh are planned. Run `npm run build` and then `node scripts/rust-ui.mjs workspace-tests` for the offline browser check. It exercises an empty temporary store, source passages and a saved link after restart. See the [ISSUE-0011 evidence](issues/ISSUE-0011/kontext.md#persistent-workspace) for the recorded checks and limits.
+The workspace displays current and earlier versions supported by the imported evidence, linked discussion evidence and position comparisons as derived assessments. Extraction uses a bounded grammar and can leave unsupported or ambiguous statements unresolved. A local receipt supports received-time replay. Historical availability and physical identity require separate evidence. Network import by GCN number and refresh are planned. Run `npm run build` and then `node scripts/rust-ui.mjs workspace-tests` for the offline browser check. It exercises an empty temporary store, source passages and a saved link after restart. See the [ISSUE-0011 evidence](issues/ISSUE-0011/kontext.md#persistent-workspace) for the recorded checks and limits.
+
+For the separate offline Case B reconstruction, run `cargo run --locked --offline --example case_b` from `crates/replay-evidence`. It uses attributed source paraphrases and separately labelled synthetic controls and receipts. It makes no actual network request.
 
 ## Optional data
 

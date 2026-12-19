@@ -89,7 +89,7 @@ pub struct Cases {
 /// Flag different reported clock readings, without normalizing an unknown
 /// scale or inferring dates. Require an unambiguous subject or a name in the
 /// trigger clause itself. A bare mention elsewhere cannot supply the scope.
-pub(crate) fn discrepancies(reports: &[Report]) -> Vec<String> {
+pub(crate) fn discrepancies<'a>(reports: impl IntoIterator<Item = &'a Report>) -> Vec<String> {
     #[derive(Default)]
     struct Readings<'a> {
         clocks: BTreeSet<&'a str>,

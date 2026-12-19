@@ -1,5 +1,5 @@
 use super::{Clause, Detail, MAX_ID, Reading, Scope, digits, event, label};
-use crate::core::{Angle, decimal, reports::TriggerDate};
+use crate::core::{Angle, decimal, reconciliation::Location, reports::TriggerDate};
 use chrono::{Datelike, NaiveDate, NaiveTime};
 
 fn number(token: &str) -> Option<&str> {
@@ -113,6 +113,68 @@ pub(super) fn trigger(c: &Clause<'_>, instruments: &[(usize, &'static str)]) -> 
     Some(claim)
 }
 
+fn radius_unit(token: &str) -> Option<(u32, u32)> {
+    Some(match token {
+        "arcsec" | "arcseconds" | "″" => (1, 648_000),
+        "arcmin" | "arcminutes" | "′" => (60, 10_800),
+        "deg" | "degrees" | "°" => (3600, 180),
+        _ => return None,
+    })
+}
+
+/// Recover exact tokens only from an already accepted position. In
+/// particular, the projected f64 can round a radius over the cap down to 20.
+pub(in crate::adapters::circulars) fn location(
+    claim: usize,
+    reading: &Reading,
+) -> Option<Location<'_>> {
+    let Detail::Position {
+        frame,
+        radius_arcsec,
+        ..
+    } = reading.detail
+    else {
+        return None;
+    };
+    let source = &reading.passage.text;
+    let words = super::tokens(source, 0);
+    let c = Clause {
+        field: "body",
+        source,
+        words: &words,
+    };
+    let ra = degrees(&c, *c.indices("RA").first()?)?.0;
+    let dec = degrees(&c, *c.indices("Dec").first()?)?.0;
+    let radius = if radius_arcsec.is_some() {
+        let start = *c.indices("radius").first()? + 1;
+        let i = (start..words.len()).find(|&i| number(c.word(i)).is_some())?;
+        let token = number(c.word(i))?;
+        let (factor, _) = radius_unit(c.word(i + 1))?;
+        // Decimal mantissas in this grammar have at most 32 digits.
+        let places = token.split_once('.').map_or(0, |(_, tail)| tail.len());
+        let scaled = token.replace('.', "").parse::<u128>().ok()? * u128::from(factor);
+        let mut exact = format!("{scaled:0width$}", width = places + 1);
+        if places > 0 {
+            exact.insert(exact.len() - places, '.');
+        }
+        Some(Angle::positive_arcseconds(&exact).ok()?)
+    } else {
+        None
+    };
+    Some(Location {
+        claim,
+        passage: &reading.passage,
+        event: event(&c, 0).map(|(event, _)| event),
+        instrument: reading.target.as_deref()?,
+        frame,
+        centre: [
+            Angle::right_ascension(ra).ok()?,
+            Angle::declination(dec).ok()?,
+        ],
+        radius,
+    })
+}
+
 pub(super) fn position(c: &Clause<'_>, instruments: &[(usize, &'static str)]) -> Option<Reading> {
     let [(instrument, name)] = *instruments else {
         return None;
@@ -202,16 +264,11 @@ pub(super) fn position(c: &Clause<'_>, instruments: &[(usize, &'static str)]) ->
                 j += 1;
             }
             let token = number(c.word(j))?;
-            let (factor, maximum) = match c.word(j + 1) {
-                "arcsec" | "arcseconds" | "″" => (1.0, 648_000),
-                "arcmin" | "arcminutes" | "′" => (60.0, 10_800),
-                "deg" | "degrees" | "°" => (3600.0, 180),
-                _ => return None,
-            };
+            let (factor, maximum) = radius_unit(c.word(j + 1))?;
             if decimal::magnitude(token, maximum).is_gt() {
                 return None;
             }
-            let radius = Angle::positive_arcseconds(token).ok()?.value() * factor;
+            let radius = Angle::positive_arcseconds(token).ok()?.value() * f64::from(factor);
             if c.words[j + 2..].iter().any(|w| {
                 !matches!(
                     w.text,

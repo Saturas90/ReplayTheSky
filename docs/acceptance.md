@@ -67,6 +67,8 @@ The historical optical selection is also normalized. Both times are rounded to t
 
 **Frozen and checked against GCN.** All dates below use UTC. Replay both a subset and the supplemented archive. Do not mix the chronological December case into the March demo.
 
+From `crates/replay-evidence`, run `cargo run --locked --offline --example case_b` to inspect the Rust reconstruction. It uses attributed paraphrases of the sources and separately labelled synthetic controls and receipts. Its version views and geometric comparisons are derived assessments, with no actual network request.
+
 | Report | Publication | Specific assertion |
 | --- | --- | --- |
 | [46456](https://gcn.nasa.gov/circulars/46456) | Dec 16 2026 11:28:49.550 | GRB 261216B. SVOM/ECLAIRs trigger and MXT follow-up remain distinct. |

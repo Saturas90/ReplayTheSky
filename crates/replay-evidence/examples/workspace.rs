@@ -5,7 +5,10 @@
 mod http;
 
 use http::{ASSETS, Action, Session, receive, reject, respond};
-use replay_evidence::adapters::{circulars::Circulars, sqlite::SqliteStore};
+use replay_evidence::adapters::{
+    circulars::{Circulars, Reconciled},
+    sqlite::SqliteStore,
+};
 use replay_evidence::app::{MAX_DATA_BYTES, Repository, Result, Status, StoreError};
 use replay_evidence::core::UtcTime;
 use serde_json::json;
@@ -22,6 +25,13 @@ struct Workspace {
     session: Session,
     assets: Vec<Vec<u8>>,
     store: Mutex<SqliteStore<Circulars>>,
+}
+
+#[derive(serde::Serialize)]
+struct Snapshot {
+    revision: String,
+    #[serde(flatten)]
+    view: Reconciled,
 }
 
 fn load(root: &Path, path: &str) -> io::Result<Vec<u8>> {
@@ -55,10 +65,8 @@ impl Workspace {
             .as_str()
             .and_then(|at| at.parse().ok())
             .ok_or(StoreError::InvalidRecord)?;
-        let cases = store.cases(&revision, cutoff)?;
-        Ok(serde_json::to_vec(
-            &json!({"revision":revision, "cases":cases}),
-        )?)
+        let view = store.reconciled_cases(&revision, cutoff)?;
+        Ok(serde_json::to_vec(&Snapshot { revision, view })?)
     }
 
     fn import(&self, body: &[u8]) -> Result<(&'static str, Vec<u8>)> {

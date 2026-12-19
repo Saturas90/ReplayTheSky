@@ -19,6 +19,10 @@ impl Angle {
         &self.token
     }
 
+    pub(crate) fn into_decimal(self) -> String {
+        self.token
+    }
+
     pub(crate) fn right_ascension(token: &str) -> Result<Self, &'static str> {
         let value = decimal_value(token)?;
         let mantissa = token.split_once(['e', 'E']).map_or(token, |(base, _)| base);
@@ -84,25 +88,38 @@ pub(super) enum PositionDecision<'a> {
 }
 
 pub(super) fn decide(position: &Position) -> PositionDecision<'_> {
+    decide_region(
+        position.stationary,
+        &position.frame,
+        &position.shape,
+        [&position.ra_deg, &position.dec_deg],
+        position.radius_arcsec.as_ref(),
+    )
+}
+
+pub(super) fn decide_region<'a>(
+    stationary: bool,
+    frame: &str,
+    shape: &str,
+    centre: [&'a Angle; 2],
+    radius: Option<&'a Angle>,
+) -> PositionDecision<'a> {
     use PositionDecision::{Deferred, Query};
 
-    if !position.stationary {
+    if !stationary {
         return Deferred("Only stationary targets are supported");
     }
-    if position.frame != "J2000" {
+    if frame != "J2000" {
         return Deferred("Only the J2000 frame is supported");
     }
-    if position.shape != "circle" {
+    if shape != "circle" {
         return Deferred("Only a circle is supported");
     }
-    let Some(radius) = &position.radius_arcsec else {
+    let Some(radius) = radius else {
         return Deferred("The radius is unknown");
     };
     if decimal::magnitude(&radius.token, 20).is_gt() {
         return Deferred("The radius exceeds 20 arcsec");
     }
-    Query {
-        centre: [&position.ra_deg, &position.dec_deg],
-        radius,
-    }
+    Query { centre, radius }
 }

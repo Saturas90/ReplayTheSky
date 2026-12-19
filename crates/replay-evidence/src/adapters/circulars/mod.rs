@@ -1,7 +1,11 @@
 //! Offline GCN Circulars. A file has no requested identity. An explicit
 //! number is checked against the very same decoder before publication.
+pub mod case_b;
 mod decode;
 mod grammar;
+mod reconciliation;
+pub use reconciliation::Reconciled;
+pub(crate) use reconciliation::reconcile;
 
 use crate::app::{
     Claim, Document, Extraction, Input, Pipeline, Profile, Rejection, Result, Run, Status,
@@ -107,6 +111,14 @@ impl Pipeline for Circulars {
 /// Charge even repetitions against the input budget, and each eligible
 /// publication against the bounded serialized view before retaining it.
 pub(crate) fn replay(inputs: &[Input], cutoff: UtcTime) -> Result<Cases> {
+    replay_with(inputs, cutoff, |_, _| Ok(()))
+}
+
+fn replay_with(
+    inputs: &[Input],
+    cutoff: UtcTime,
+    mut visit: impl FnMut(&Report, Option<&str>) -> Result<()>,
+) -> Result<Cases> {
     let mut versions = BTreeSet::new();
     let mut reports = vec![];
     let mut source_budget = Circulars::MAX_INPUT_BYTES;
@@ -153,6 +165,7 @@ pub(crate) fn replay(inputs: &[Input], cutoff: UtcTime) -> Result<Cases> {
         output_budget = output_budget
             .checked_sub(size)
             .ok_or(StoreError::EvaluationTooLarge)?;
+        visit(&report, source.body.as_deref())?;
         reports.push(report);
     }
     Ok(Cases {

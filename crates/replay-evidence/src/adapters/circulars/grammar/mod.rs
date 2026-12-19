@@ -1,6 +1,7 @@
 //! gcn-text-1 accepts small, explicit clauses. An unsupported assertion
 //! remains source text. It never falls back to paragraph-wide matching.
 mod measurements;
+pub(super) use measurements::location;
 
 use super::MAX_ID;
 use crate::adapters::digits;

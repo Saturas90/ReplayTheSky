@@ -1,20 +1,21 @@
 import './workspace.css'
 
 type Span = { field: string; role: string; start: number; end: number; text: string }
+type Position = {
+  raDeg: number
+  decDeg: number
+  frame: string | null
+  radiusArcsec: number | null
+  approximate: boolean
+  confidencePercent: number | null
+}
 type Reading = {
   kind: string
   target: string | null
   detail:
     | null
     | { reason: string }
-    | {
-        raDeg: number
-        decDeg: number
-        frame: string | null
-        radiusArcsec: number | null
-        approximate: boolean
-        confidencePercent: number | null
-      }
+    | Position
     | {
         band: string
         mag: number
@@ -42,7 +43,6 @@ type Circular = {
   sha256: string
   payloadSha256: string
   groupHint: string | null
-  hasAlternatives: boolean
   claims: Reading[]
   gaps: string[]
 }
@@ -52,10 +52,59 @@ type Cases = {
   cutoff: string
   extractor: string
   reports: Circular[]
-  triggerDiscrepancies: string[]
 }
 
-type Snapshot = { revision: string; cases: Cases } | { revision: null; cases: null }
+type Anchor = { report: number; claim: number }
+type Work = {
+  origin: Anchor
+  at: string
+  event: string | null
+  instrument: string
+  centreDegDecimal: [string, string]
+  radiusArcsecDecimal: string | null
+  deferred: string | null
+}
+type Discussion = { report: number; events: [string, string]; context: Span }
+type Comparison = {
+  first: Anchor
+  second: Anchor
+  discussion: number | null
+  separationArcsec: number
+  firstContainsSecond: boolean | null
+  secondContainsFirst: boolean | null
+  overlap: boolean | null
+}
+const edition = {
+  current: 'Current',
+  earlier: 'Earlier',
+  conflict: 'Conflict',
+  unordered: 'Unordered',
+}
+const change = {
+  inside: 'Centre inside',
+  outside: 'Centre outside',
+  distanceOnly: 'Distance only',
+  withdrawn: 'Support withdrawn',
+  superseded: 'Comparison superseded',
+}
+type Received = {
+  revision: string
+  cases: Cases
+  currentTriggerDiscrepancies: string[]
+  reconciliation: {
+    rule: string
+    searchPolicy: string
+    interpretation: string
+    versions: (keyof typeof edition)[]
+    discussions: Discussion[]
+    historicalDiscussions: Discussion[]
+    work: Work[]
+    comparisons: Comparison[]
+    history: { at: string; state: keyof typeof change; evidence: Comparison }[]
+    comparisonLimitReached: boolean
+  }
+}
+type Snapshot = Received | { revision: null; cases: null }
 
 const view = document.querySelector<HTMLElement>('#view')!
 const error = document.querySelector<HTMLElement>('#error')!
@@ -105,24 +154,26 @@ function source(span: Span) {
   return el('small', `${span.field} · UTF-8 bytes [${span.start}, ${span.end})`, 'anchor')
 }
 
-function interpretation({ detail, kind }: Reading) {
+function bounds(detail: Position, work?: Work) {
+  if (detail.radiusArcsec === null) return 'Radius unknown'
+  const radius = work?.radiusArcsecDecimal ?? detail.radiusArcsec
+  const confidence =
+    detail.confidencePercent === null ? 'confidence unknown' : detail.confidencePercent + '% confidence'
+  return `Radius ${detail.approximate || !work?.radiusArcsecDecimal ? '≈ ' : ''}${radius}″ · ${confidence}`
+}
+
+function coordinates([ra, dec]: [string, string]) {
+  return `RA ${ra}° · Dec ${dec}°`
+}
+
+function interpretation({ detail, kind }: Reading, work?: Work) {
   if (!detail) return ''
   if ('reason' in detail) return detail.reason
   if ('raDeg' in detail) {
-    const radius =
-      detail.radiusArcsec === null
-        ? 'Radius unknown'
-        : `Radius ${detail.approximate ? '≈ ' : ''}${detail.radiusArcsec}″`
-    const confidence =
-      detail.confidencePercent === null
-        ? 'confidence unknown'
-        : detail.confidencePercent + '% confidence'
     return [
       detail.frame ?? 'Frame unknown',
-      `RA ${detail.raDeg}°`,
-      `Dec ${detail.decDeg}°`,
-      radius,
-      confidence,
+      work ? coordinates(work.centreDegDecimal) : `RA ≈ ${detail.raDeg}° · Dec ≈ ${detail.decDeg}°`,
+      bounds(detail, work),
     ].join(' · ')
   }
   if ('band' in detail) {
@@ -159,13 +210,28 @@ const labels = new Map([
   ['unresolved', 'Unresolved'],
 ])
 
-function reading(claim: Reading) {
+function reading(claim: Reading, work: Work | undefined, analysis: Received['reconciliation']) {
   const section = el('section', '', 'claim')
   const heading = el('h3', labels.get(claim.kind) ?? claim.kind)
   if (claim.target) heading.append(el('span', claim.target))
   section.append(heading)
-  const detail = interpretation(claim)
+  const detail = interpretation(claim, work)
   if (detail) section.append(el('p', detail))
+  if (work) {
+    const active = analysis.versions[work.origin.report] === 'current'
+    const state = work.deferred
+      ? 'Deferred · ' + work.deferred
+      : (active ? 'Pending' : 'Pending at receipt') + ' · No request sent'
+    section.append(
+      el('small', (active ? 'Cone search' : 'Past cone search (inactive)') + ' · ' + state, 'search'),
+      el(
+        'small',
+        ['Derived retrospectively from local receipts', work.event, analysis.searchPolicy, utc(work.at)]
+          .filter(Boolean)
+          .join(' · '),
+      ),
+    )
+  }
   section.append(el('blockquote', claim.passage.text), source(claim.passage))
   if (claim.context.length) {
     const context = el('dl', '', 'context')
@@ -215,15 +281,68 @@ function provenance(report: Circular, cases: Cases) {
   return aside
 }
 
-function evidence(report: Circular, cases: Cases) {
+function routeTo(snapshot: Received, index: number, anchor?: string | number) {
+  const href = '#revision=' + snapshot.revision + '&report=' + snapshot.cases.reports[index].sha256
+  return anchor === undefined ? href : href + '&source=' + anchor
+}
+
+function version(report: Circular) {
+  return report.version === null ? 'Version unknown' : 'Version ' + report.version
+}
+
+function versionLinks(snapshot: Received, selected: number) {
+  const { reports } = snapshot.cases
+  const { versions } = snapshot.reconciliation
+  const variants = reports.map((_, i) => i).filter((i) => reports[i].number === reports[selected].number)
+  if (variants.length < 2) return
+  const menu = el('div', '', 'versions')
+  menu.setAttribute('role', 'navigation')
+  menu.setAttribute('aria-label', 'Report versions')
+  for (const i of variants) {
+    const report = reports[i]
+    const status = versions[i]
+    const token =
+      status === 'conflict' || status === 'unordered' || !report.version
+        ? ' · ' + report.sha256.slice(0, 8)
+        : ''
+    const item = link(version(report) + ' · ' + edition[status] + token, routeTo(snapshot, i))
+    if (i === selected) item.setAttribute('aria-current', 'page')
+    menu.append(item)
+  }
+  view.append(menu)
+  if (!variants.some((i) => versions[i] === 'current'))
+    view.append(el('p', 'No single version is current for this Circular.', 'warning'))
+  if (versions[selected] === 'conflict')
+    view.append(
+      el('p', 'Publication content or metadata differ for the same version or edit time.', 'warning'),
+    )
+  if (versions[selected] === 'unordered')
+    view.append(el('p', 'The available version evidence cannot order these variants.', 'warning'))
+}
+
+function evidence(snapshot: Received, index: number, anchor?: string) {
+  const { cases, reconciliation: analysis } = snapshot
+  const report = cases.reports[index]
+  const status = analysis.versions[index]
   view.append(
-    el('p', 'GCN Circular ' + report.number, 'eyebrow'),
+    el('p', 'GCN Circular ' + report.number + ' · ' + edition[status], 'eyebrow'),
     el('h1', report.subject?.trim() ? report.subject : 'Untitled report'),
   )
-  if (report.hasAlternatives)
-    view.append(
-      el('p', 'Alternative texts exist for this record. No single version has been chosen.', 'warning'),
+  versionLinks(snapshot, index)
+  const discussion = [...analysis.discussions, ...analysis.historicalDiscussions].find(
+    (d) => d.report === index,
+  )
+  if (discussion) {
+    const context = el('section', '', 'discussion')
+    context.append(
+      el('h2', status === 'current' ? 'Shared discussion' : 'Earlier discussion'),
+      el('p', discussion.events.join(' · ') + ' · No physical confirmation.'),
+      el('blockquote', discussion.context.text),
+      source(discussion.context),
     )
+    if (anchor === 'discussion') context.id = 'passage'
+    view.append(context)
+  }
   const columns = el('div', '', 'columns')
   const claims = el('article')
   claims.append(
@@ -234,8 +353,12 @@ function evidence(report: Circular, cases: Cases) {
     ),
   )
   const names: HTMLElement[] = []
-  for (const claim of report.claims) {
-    const item = reading(claim)
+  const work = new Map(
+    analysis.work.filter((w) => w.origin.report === index).map((w) => [w.origin.claim, w]),
+  )
+  for (const [i, claim] of report.claims.entries()) {
+    const item = reading(claim, work.get(i), analysis)
+    if (anchor === String(i) && claim.kind === 'position') item.id = 'passage'
     if (['event', 'instrument', 'reference'].includes(claim.kind)) names.push(item)
     else claims.append(item)
   }
@@ -252,7 +375,176 @@ function evidence(report: Circular, cases: Cases) {
   view.append(columns)
 }
 
-function render(snapshot: Snapshot, selected: string, previous: string) {
+function comparison(snapshot: Received, pair: Comparison) {
+  const { reports } = snapshot.cases
+  const { work } = snapshot.reconciliation
+  function reportLink(index: number, source: string | number, prefix = '') {
+    const { number, version } = reports[index]
+    return link(
+      prefix + 'GCN ' + number + (version ? ' · v' + version : ''),
+      routeTo(snapshot, index, source),
+    )
+  }
+  function point(anchor: Anchor) {
+    const item = work.find((w) => w.origin.report === anchor.report && w.origin.claim === anchor.claim)
+    if (!item) throw Error()
+    return item
+  }
+  function position(item: Work, other: Work, contains: boolean | null) {
+    const { report, claim } = item.origin
+    const detail = reports[report].claims[claim].detail
+    if (!detail || !('raDeg' in detail)) throw Error()
+    const panel = el('div', '', 'position')
+    const title = el('h3', item.instrument)
+    if (item.event) title.append(el('span', item.event))
+    const containment =
+      contains === null
+        ? 'Centre containment unknown'
+        : other.instrument + ' centre ' + (contains ? 'inside' : 'outside') + ' this radius'
+    panel.append(
+      title,
+      el('p', coordinates(item.centreDegDecimal)),
+      el('p', bounds(detail, item)),
+      el('small', containment),
+      reportLink(report, claim),
+    )
+    return panel
+  }
+  const first = point(pair.first)
+  const second = point(pair.second)
+  const section = el('div', '', 'comparison')
+  const result = el('div', '', 'result')
+  const d = pair.separationArcsec
+  result.append(
+    el('strong', '≈ ' + (d > 0 && d < 0.0001 ? d.toPrecision(4) : d.toFixed(4)) + '″'),
+    el('span', 'Angular separation · J2000'),
+    el(
+      'small',
+      pair.overlap === null
+        ? 'Footprint overlap unknown'
+        : pair.overlap
+          ? 'Footprints overlap'
+          : 'Footprints do not overlap',
+    ),
+  )
+  section.append(
+    result,
+    position(first, second, pair.firstContainsSecond),
+    position(second, first, pair.secondContainsFirst),
+  )
+  if (pair.discussion !== null)
+    result.append(reportLink(pair.discussion, 'discussion', 'Shared discussion · '))
+  return section
+}
+
+// Keep just the selected pair in the DOM. A single position or discussion
+// can participate in thousands of comparisons and historical changes.
+function inspect<T>(
+  label: string,
+  items: T[],
+  describe: (item: T) => string,
+  render: (item: T) => HTMLElement,
+  initial = 0,
+) {
+  const panel = el('div', '', 'inspector')
+  const selected = el('div')
+  const index = items[initial] ? initial : 0
+  if (items.length > 1) {
+    const menu = el('select')
+    menu.setAttribute('aria-label', label)
+    for (const [i, item] of items.entries()) menu.append(el('option', i + 1 + ' · ' + describe(item)))
+    menu.selectedIndex = index
+    menu.addEventListener('change', () => selected.replaceChildren(render(items[menu.selectedIndex])))
+    panel.append(menu)
+  }
+  selected.append(render(items[index]))
+  panel.append(selected)
+  return panel
+}
+
+function comparisons(snapshot: Received) {
+  const { comparisons, history, interpretation, rule, comparisonLimitReached } = snapshot.reconciliation
+  if (comparisonLimitReached)
+    view.append(
+      el(
+        'p',
+        'Comparison limit reached. Positions remain available in the reports. Comparisons and their history are unavailable.',
+        'warning',
+      ),
+    )
+  if (!comparisons.length && !history.length) return
+  const back = window.history.state?.revision === snapshot.revision ? window.history.state : null
+  const section = el('section', '', 'analysis')
+  section.append(el('h2', 'Instrument positions'), el('small', interpretation))
+  if (comparisons.length) {
+    function describe({ report, claim }: Anchor) {
+      const source = snapshot.cases.reports[report]
+      const { target, passage } = source.claims[claim]
+      return `${target} · GCN ${source.number} · ${passage.field} byte ${passage.start}`
+    }
+    section.append(
+      inspect(
+        'Current comparison',
+        comparisons,
+        (pair) => describe(pair.first) + ' / ' + describe(pair.second),
+        (pair) => comparison(snapshot, pair),
+        back?.pair,
+      ),
+    )
+  } else section.append(el('p', 'No current comparison.'))
+  const pair = section.querySelector('select')
+  if (history.length) {
+    const withdrawn = history.filter((record) => record.state === 'withdrawn').length
+    const title =
+      'Comparison history (' + history.length + ')' + (withdrawn ? ' · ' + withdrawn + ' withdrawn' : '')
+    const log = fold(title)
+    function showHistory() {
+      log.append(
+        el('small', 'Reconstructed at local receipt times · ' + rule),
+        inspect(
+          'Comparison change',
+          history.slice().reverse(),
+          (record) => change[record.state] + ' · ' + utc(record.at),
+          (record) => {
+            const item = el('div')
+            item.append(
+              el('h3', change[record.state]),
+              el('p', 'Effective ' + utc(record.at)),
+              comparison(snapshot, record.evidence),
+            )
+            return item
+          },
+          back?.record,
+        ),
+      )
+    }
+    if (back?.expanded) {
+      showHistory()
+      log.open = true
+    } else log.addEventListener('toggle', showHistory, { once: true })
+    section.append(log)
+  }
+  // Save just the controls and activating link in this revision's history entry.
+  section.addEventListener('click', (event) => {
+    if (!(event.target instanceof HTMLAnchorElement)) return
+    const log = section.querySelector('details')
+    window.history.replaceState(
+      {
+        revision: snapshot.revision,
+        pair: pair?.selectedIndex,
+        expanded: log?.open,
+        record: log?.querySelector('select')?.selectedIndex,
+        link: [...section.querySelectorAll('a')].indexOf(event.target),
+      },
+      '',
+    )
+  })
+  const source = section.querySelectorAll('a')[back?.link]
+  if (source) source.id = 'return'
+  view.append(section)
+}
+
+function render(snapshot: Snapshot, selected: string, previous: string, anchor?: string) {
   const { revision, cases } = snapshot
   if (!cases) {
     view.append(empty.content.cloneNode(true))
@@ -265,7 +557,9 @@ function render(snapshot: Snapshot, selected: string, previous: string) {
   )
     throw Error()
   const route = '#revision=' + revision
-  const report = cases.reports.find((r) => r.sha256 === selected)
+  const { reconciliation: analysis, currentTriggerDiscrepancies } = snapshot
+  const index = cases.reports.findIndex((r) => r.sha256 === selected)
+  const report = cases.reports[index]
   events.href = route
   active = report?.sha256 ?? ''
   if (selected && !report) {
@@ -280,34 +574,42 @@ function render(snapshot: Snapshot, selected: string, previous: string) {
     link('Latest events', '/'),
   )
   view.append(bar)
-  if (cases.triggerDiscrepancies.length) {
+  if (currentTriggerDiscrepancies.length) {
     view.append(
       el('p', 'Conflicting trigger times in this revision', 'warning'),
-      list(cases.triggerDiscrepancies),
+      list(currentTriggerDiscrepancies),
     )
   }
   if (report) {
-    evidence(report, cases)
+    evidence(snapshot, index, anchor)
+    if (anchor && !view.querySelector('#passage')) {
+      history.replaceState(null, '', routeTo(snapshot, index))
+      error.textContent = 'Passage unavailable in this report.'
+    }
     return
   }
-  view.append(
-    el('h1', 'Events'),
-    el('p', 'Each entry opens one saved Circular. Reports keep their own wording and source record.'),
-  )
+  view.append(el('h1', 'Events'), el('p', 'Reconstructed from local receipts.'))
+  comparisons(snapshot)
+  const discussions = new Map([
+    ...analysis.discussions.map((d) => [d.report, 'Shared discussion'] as const),
+    ...analysis.historicalDiscussions.map((d) => [d.report, 'Earlier discussion'] as const),
+  ])
   const rows = el('ul', '', 'rows')
-  for (const item of cases.reports) {
-    const row = link('', route + '&report=' + item.sha256)
-    row.append(
-      el('b', 'GCN ' + item.number),
-      el('span', item.subject?.trim() ? item.subject : 'Untitled report'),
-      el('small', item.version === null ? 'Version unknown' : 'Version ' + item.version),
-      el('small', 'Received ' + utc(item.receivedAt)),
-    )
-    if (item.hasAlternatives) row.append(el('small', 'Alternative text', 'warning'))
+  if (history.state) rows.addEventListener('click', () => history.replaceState(null, ''))
+  for (const [i, item] of cases.reports.entries()) {
+    const row = link('', routeTo(snapshot, i))
+    const state = analysis.versions[i]
+    const label = el('small', version(item))
+    label.append(el('small', edition[state], state))
+    const title = el('span', item.subject?.trim() ? item.subject : 'Untitled report')
+    if (discussions.has(i)) title.append(el('small', discussions.get(i)))
+    const receipt = el('small', 'Received ' + utc(item.receivedAt))
+    if (item.groupHint?.trim()) receipt.append(el('small', 'Archive group hint · ' + item.groupHint))
+    row.append(el('b', 'GCN ' + item.number), title, label, receipt)
     const li = el('li')
     li.append(row)
     rows.append(li)
-    if (item.sha256 === previous) row.id = 'return'
+    if (item.sha256 === previous && !view.querySelector('#return')) row.id = 'return'
   }
   view.append(rows)
 }
@@ -332,7 +634,10 @@ async function load(message = '') {
   status.textContent = 'Opening events…'
   const fragment = location.hash
   let unavailable = Boolean(fragment)
-  const parsed = /^#revision=([0-9a-f]{32})(?:&report=([0-9a-f]{64}))?$/.exec(fragment)
+  const parsed =
+    /^#revision=([0-9a-f]{32})(?:&report=([0-9a-f]{64})(?:&source=(discussion|[0-9]{1,3}))?)?$/.exec(
+      fragment,
+    )
   try {
     if (fragment && !parsed) {
       history.replaceState(null, '', '/')
@@ -354,14 +659,15 @@ async function load(message = '') {
     if (parsed && snapshot.revision !== parsed[1]) throw Error()
     if (snapshot.revision !== null && !/^[0-9a-f]{32}$/.test(snapshot.revision)) throw Error()
     if (!parsed && snapshot.revision) history.replaceState(null, '', '#revision=' + snapshot.revision)
-    render(snapshot, parsed?.[2] ?? '', previous)
+    render(snapshot, parsed?.[2] ?? '', previous, parsed?.[3])
     token = result.headers.get('x-import-token') ?? ''
     enableImport()
     status.textContent = message
-    const focus = view.querySelector<HTMLElement>('#return') ?? view.querySelector('h1')!
-    if (focus.tagName === 'H1') focus.tabIndex = -1
+    const focus = view.querySelector<HTMLElement>('#return, #passage') ?? view.querySelector('h1')!
+    if (focus.id !== 'return') focus.tabIndex = -1
     focus.focus({ preventScroll: true })
-    if (focus.id === 'return') focus.scrollIntoView({ block: 'nearest' })
+    if (focus.id === 'passage') focus.scrollIntoView({ block: 'center' })
+    else if (focus.id === 'return') focus.scrollIntoView({ block: 'nearest' })
     else window.scrollTo(0, 0)
   } catch {
     if (current !== generation) return
@@ -418,7 +724,7 @@ async function upload(file: File) {
     }
     if (!result.ok || !/^[a-f0-9]{32}$/.test(data.revision) || !decimal.test(data.number)) throw Error()
     history.pushState(null, '', '#revision=' + data.revision)
-    await load('GCN ' + data.number + ' saved. Select an entry to inspect the evidence.')
+    await load('GCN ' + data.number + ' saved.')
   } catch {
     if (current === generation)
       error.textContent = 'Import could not be confirmed. Check latest events before trying again.'
