@@ -39,4 +39,4 @@ The implementation plan was approved at Git blob `8b06385be93718237bf34ef77f5250
 
 ## Implementation status
 
-Unit 3 complete. Round 1 closed with no findings, snapshot `u3-r1/`. `npm run check` passed 22 tests. Next is unit 4, validation and the search decision. The register is IN_PROGRESS.
+Unit 4 complete. Round 1 closed with no findings, snapshot `u4-r1/`. `npm run check` passed 57 tests. Next is unit 5. The CLI calls `decodePosition(path)` in `src/adapters/position.ts` and passes a successful result’s value to `decidePosition` in `src/core/position.ts`. The register is IN_PROGRESS.

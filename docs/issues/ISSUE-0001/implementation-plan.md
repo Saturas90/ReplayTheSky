@@ -107,3 +107,7 @@ Base `41534d4`. The parser collapsed equal duplicate members, and numeric conver
 ### [x] 3. Geometry controls
 
 Base `4852506`. An initial counterexample run reported two unhandled promise errors. After awaiting the generated cases, `npm test -- tests/core/geometry.test.ts tests/core/adapter.test.ts` showed two failures on the old geometry (seeds `1598638882` and `-1111783461`). A shared pole at RA 0° and 135° now yields exactly zero instead of a residual of about 2.33 × 10⁻¹¹ arcsec. The same command passed all 22 tests including generated containment boundaries. Prettier on the three owned files, project-wide ESLint and TypeScript checks passed. Independent review found no issues. `npm run check` passed 22 tests.
+
+### [x] 4. Normalization and decision
+
+Base `f46a9fb`. Converting both `0.33333333333333333` and `0.33333333333333334` arcmin to a binary float first produced 20 arcsec. The new decision qualifies the first and defers the second. `npm test -- tests/core/position.test.ts` passed 35 cases after adding the directory check. The adapter represents an explicitly unknown radius as `null`. A missing field or a radius that cannot be represented as a finite positive number in arcseconds is invalid. The three owned files passed Prettier, project-wide ESLint and TypeScript checks. Independent review found no issues. `npm run check` passed 57 tests.
