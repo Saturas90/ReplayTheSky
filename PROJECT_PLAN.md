@@ -66,7 +66,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ISSUE-0011 | [Open imported files as persistent cases with extracted claims](docs/data-sources.md#bounded-extraction), C01–C04, DATA1 | DONE | P0 | M | 0010 | B |
 | ISSUE-0012 | [Fetch chosen GCN numbers and bounded archive windows](docs/data-sources.md#discovery-and-resumption), DATA1 | READY | P1 | M | 0011 | B |
 | ISSUE-0013 | [Execute and refresh both Fink lookups with exact histories](docs/data-sources.md#fink-science-portal-and-ztf), ID1, C10 | DONE | P1 | M | 0011 | B |
-| ISSUE-0014 | [Qualify one permitted cutout trio](docs/data-sources.md#image-binding), record binding or precise blocker | READY | P1 | S | 0005 | B |
+| ISSUE-0014 | [Qualify one permitted cutout trio](docs/data-sources.md#image-binding), record binding or [precise blocker](docs/issues/ISSUE-0014/kontext.md#stand) | BLOCKED | P1 | S | 0005 | B |
 | ISSUE-0015 | [Load, verify, cache and display real image bytes](docs/data-sources.md#image-binding), A4, C14 | BACKLOG | P1 | M | 0013, 0014 | B |
 | ISSUE-0016 | [Reconcile multiple instruments and out-of-order versions](docs/acceptance.md#case-b), B1–B3 | DONE | P0 | M | 0011 | B |
 | ISSUE-0017 | [Reassess alternatives, conflict, withdrawal, split and merge](docs/event-correlation.md#deterministic-evaluation), C07–C18 | DONE | P0 | M | 0013, 0016 | B |
@@ -100,7 +100,7 @@ With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) coul
 
 The [README](README.md) provides the Rust entry point and case walkthrough. Setup and test guidance are in [UI demo](docs/ui-demo.md#tests).
 
-**Next · ISSUE-0014.** Qualify [one permitted image trio](docs/data-sources.md#image-binding).
+**Next · ISSUE-0012.** Fetch [GCN numbers and bounded archive windows](docs/data-sources.md#discovery-and-resumption).
 
 On 2026-12-19 the Rust preview gained local ZTF image trios and the shared UI with rewind and focus corrections. See [UI demo](docs/ui-demo.md) for checks and limits.
 
