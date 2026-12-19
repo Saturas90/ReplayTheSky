@@ -38,6 +38,8 @@ ISSUE-0001 [implementation plan](implementation-plan.md), round 2. Independent r
 
 The implementation plan was approved at Git blob `8b06385be93718237bf34ef77f52501b6f536d55`. The prerequisite baseline captures the existing TypeScript application, its toolchain and tests, image-free demo fixtures and project specifications before any unit changes. The existing ignore rules exclude local worktrees. Separate Rust work, other issue notes, raw evidence and media stay outside this change.
 
-## Implementation status
+### Completion
 
-All five units passed independent review and the project gate. Unit 5, round 1, closed with U5-01 addressed. Snapshot `u5-r1/` and `u5-r1-corrections.md` are in the issue gate logs. Final A1 and A6 checks passed, with 64 passing tests in four files. No open findings. The register is REVIEW. Next step is human acceptance before marking DONE and assessing readiness of ISSUE-0002.
+ISSUE-0001 was accepted on 2026-12-19 at `c5ea619` and is DONE. All five units passed independent review and the project gate. Unit 5, round 1, closed with U5-01 addressed. Snapshot `u5-r1/` and `u5-r1-corrections.md` are in the issue gate logs. The [closure summary](summary.md) records the verified 64-test result and its limits. No findings remain open or deferred.
+
+ISSUE-0002 is READY. Its only prerequisite is complete. The [frozen inputs and synthetic delivery schedule](../../acceptance.md#case-a) and [ID1 tokens](../../acceptance.md#case-c) are available for the issue phase.

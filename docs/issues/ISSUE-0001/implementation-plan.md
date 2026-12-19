@@ -127,4 +127,4 @@ Final checks used Node 26.5.0 and npm 11.17.0 on the versioned project plus the 
 | `npm test -- tests/core` | All 64 tests in four files passed. |
 | `npm run check` | Formatting, lint, type checking and all 64 tests passed. |
 
-No CI workflows were present. Browser, live service and storage checks are outside this issue. Human acceptance is pending.
+No CI workflows were present. Browser, live service and storage checks are outside this issue. Human acceptance of `c5ea619` was recorded on 2026-12-19. See the [summary](summary.md).
