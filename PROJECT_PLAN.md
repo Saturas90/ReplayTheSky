@@ -73,7 +73,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ISSUE-0018 | [Search and filter events, review changes since last visit](docs/sky-map-and-replay.md#one-view-at-a-time), UI2 | DONE | P1 | M | 0009, 0017 | B |
 | ISSUE-0019 | [Public, local and archive clocks across all views](docs/event-correlation.md#what-was-knowable), TIME1 with pinned conversions | BACKLOG | P0 | M | 0012, 0015, 0018 | B |
 | ISSUE-0020 | [Restore to a clean store and verify import health](docs/architecture.md#adr-006--operations-and-recovery), DB1 | BACKLOG | P1 | M | 0019 | B |
-| ISSUE-0021 | [Run offline checks and Chromium from a clean CI checkout](docs/acceptance.md#commands) | REVIEW | P1 | S | 0005 | B |
+| ISSUE-0021 | [Run offline checks and Chromium from a clean CI checkout](docs/acceptance.md#commands) | DONE | P1 | S | 0005 | B |
 | ISSUE-0022 | [Extend the README with the tested map-to-source path](docs/sky-map-and-replay.md#guided-replay), actual credited screenshot and optional recording | BACKLOG | P1 | S | 0006, 0019 | B |
 | ISSUE-0023 | [Verify the complete release on clean data](docs/acceptance.md), retain evidence and unresolved limitations | BACKLOG | P1 | S | 0020, 0021, 0022 | B |
 | [ISSUE-0024](docs/issues/ISSUE-0024.md) | Rust maintenance · Remove avoidable clones and make failure handling explicit | REVIEW | — | M | 0005, 0011 | — |
@@ -100,7 +100,7 @@ With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) coul
 
 The [README](README.md) provides the Rust entry point and case walkthrough. Setup and test guidance are in [UI demo](docs/ui-demo.md#tests).
 
-**Next · ISSUE-0021.** Check [offline CI](docs/acceptance.md#commands).
+**Next · ISSUE-0014.** Recheck [image terms](docs/issues/ISSUE-0014/kontext.md#stand).
 
 On 2026-12-19 the Rust preview gained local ZTF image trios and the shared UI with rewind and focus corrections. See [UI demo](docs/ui-demo.md) for checks and limits.
 
@@ -129,6 +129,7 @@ On 2026-12-19, all five units of ISSUE-0001 passed independent review and the pr
 - [0017](docs/issues/ISSUE-0017/kontext.md#stand) tracks alternatives, withdrawals and event history.
 - [0012](docs/issues/ISSUE-0012/kontext.md#stand) imports GCN numbers and archive windows.
 - [0018](docs/issues/ISSUE-0018/kontext.md#stand) adds event filters and local visit changes.
+- [0021](docs/issues/ISSUE-0021/kontext.md#stand) verifies clean CI on Windows.
 
 ### Implementation prompt
 

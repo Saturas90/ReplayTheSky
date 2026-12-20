@@ -23,4 +23,4 @@ None.
 
 ## Stand
 
-The acceptance-input/ manifest matched after the clean verification. Only this record changed before commit. Review remains open until the first GitHub Actions run can be checked.
+Accepted. The clean local gate matched acceptance-input/ on 691b52a. The [first hosted run](https://github.com/Saturas90/ReplayTheSky/actions/runs/50638718968) passed on commit 203bc7b. All steps including setup, offline checks and Chromium completed successfully on the first attempt. Only the register and this evidence note changed for closure. No new issue is ready until a prerequisite or a pending acceptance changes.
