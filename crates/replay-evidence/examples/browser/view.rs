@@ -2,7 +2,7 @@
 //! of the records. Only an explicit step may consult the schedule for a new cutoff.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use replay_evidence::adapters::{
-    case_a::{media::verified, ztf},
+    case_a::{irsa, media::verified, ztf},
     snapshot,
 };
 use replay_evidence::core::correlation::{
@@ -20,6 +20,7 @@ pub enum Media<'a> {
     Pilot,
     Synthetic(&'a [ZtfRaster<'a>]),
     Ztf(Option<&'a ztf::Package>),
+    Irsa(&'a irsa::Package),
 }
 
 impl Media<'_> {
@@ -34,6 +35,10 @@ impl Media<'_> {
                 .map(|r| r.received_at.timestamp_millis())
                 .collect(),
             Self::Ztf(Some(package)) => package
+                .changes(cutoff)
+                .map(|at| at.timestamp_millis())
+                .collect(),
+            Self::Irsa(package) => package
                 .changes(cutoff)
                 .map(|at| at.timestamp_millis())
                 .collect(),
@@ -183,6 +188,45 @@ fn search_label(cone: &Cone<'_>) -> String {
     }
 }
 
+fn irsa_cutout(
+    package: &irsa::Package,
+    evaluation: &Evaluation<'_>,
+    d: &Detection,
+    kind: Kind,
+    explanation: &mut String,
+) -> Value {
+    let (source, slot) = package.select(evaluation, d, kind);
+    let (note, image) = match slot {
+        Slot::Missing => (
+            "Unverified image. No IRSA packet delivered by this cutoff.",
+            None,
+        ),
+        Slot::Ambiguous => ("Unverified image. The report match is ambiguous.", None),
+        Slot::Invalid => (
+            "Unverified image. The local IRSA archive is unavailable or failed its binding check.",
+            None,
+        ),
+        Slot::Image(image) => (
+            "Verified ZTF cutout from IRSA. Historical availability unknown.",
+            Some(image),
+        ),
+    };
+    if let Some(image) = &image {
+        explanation.push_str(&format!(
+            "Verified ZTF via IRSA · simulated delivery {}. Historical availability unknown.",
+            image.received_at.format("%d %b %H:%M UTC")
+        ));
+    } else {
+        explanation.push_str(note);
+    }
+    json!({
+        "kind": kind.name(), "provider": "ZTF via IRSA", "sourceUrl": source, "note": note,
+        "src": image.as_ref().map(|r| format!("data:image/png;base64,{}", STANDARD.encode(r.png))),
+        "receivedAt": image.as_ref().map(|r| r.received_at.timestamp_millis()),
+        "provenance": image
+    })
+}
+
 fn cutouts(
     evaluation: &Evaluation<'_>,
     d: &Detection,
@@ -191,7 +235,6 @@ fn cutouts(
 ) -> [Value; 3] {
     Kind::ALL.map(|kind| {
         let name = kind.name();
-        let source = ztf::cutout_url(&d.object_id, &d.candid, kind);
         let label = if kind == Kind::Template {
             "Reference (Template)"
         } else {
@@ -203,7 +246,9 @@ fn cutouts(
             Media::Synthetic(images) => select(evaluation, d, kind, images, verified),
             Media::Ztf(Some(package)) => package.select(evaluation, d, kind),
             Media::Ztf(None) => Slot::Missing,
+            Media::Irsa(package) => return irsa_cutout(package, evaluation, d, kind, explanation),
         };
+        let source = ztf::cutout_url(&d.object_id, &d.candid, kind);
         let local = media.is_demo();
         let (note, image) = match (media, slot) {
             (Media::Pilot, Slot::Missing) => (
@@ -375,6 +420,11 @@ pub fn payload(
             "Einstein Probe · Synthetic delivery and synthetic test images",
             "rust-two-epochs",
         ),
+        Media::Irsa(_) => (
+            time("2026-03-27T00:00:00Z"),
+            "Einstein Probe · Synthetic delivery",
+            "rust-irsa",
+        ),
         Media::Pilot => (
             time("2026-03-23T00:00:00Z"),
             "Einstein Probe · Synthetic delivery",
@@ -523,6 +573,8 @@ pub fn payload(
         }
         let mission = if media.is_demo() && !detections.is_empty() {
             "Einstein Probe · ZTF via Fink · Simulated delivery"
+        } else if matches!(media, Media::Irsa(_)) && !detections.is_empty() {
+            "Einstein Probe · ZTF measurements via Fink · Synthetic delivery"
         } else {
             mission
         };
@@ -577,6 +629,8 @@ pub fn payload(
                     continue;
                 }
                 "ZTF preview update"
+            } else if matches!(media, Media::Irsa(_)) {
+                "IRSA packet check"
             } else {
                 "Synthetic images"
             };
@@ -591,6 +645,7 @@ pub fn payload(
         Media::Synthetic(_) => "s1",
         Media::Ztf(None) => "d1",
         Media::Ztf(Some(_)) => "z1",
+        Media::Irsa(package) => package.revision(),
     };
     let mut view = json!({
         "at": at, "start": start, "windowEnd": window_end, "end": end, "fov": 90,

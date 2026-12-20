@@ -1,5 +1,5 @@
 import { arcsecond } from '../core/angles'
-import type { CaseView, Observation, Position, Sample, Stamp } from '../core/view'
+import type { CaseView, IrsaProvenance, Observation, Position, Sample, Stamp } from '../core/view'
 import { btn, esc, icon, clock, date, external, stampTime } from './ui'
 import { plane } from './projection'
 import { localFov } from './map'
@@ -45,16 +45,46 @@ function image(im: Stamp) {
     ? `<img src="${esc(im.src)}" alt="${kindName(im.kind)} cutout">`
     : '<span class="missing">Image unavailable</span>'
 }
+function provenance(p: IrsaProvenance) {
+  const hashes = [
+    ['Archive', p.archiveSha256],
+    ['Avro packet', p.memberSha256],
+    ['Compressed FITS', p.product.gzipSha256],
+    ['FITS', p.product.fitsSha256],
+    ['Native pixels', p.product.pixelsSha256],
+    ['Invalid mask', p.product.invalidMask],
+    ['Rendered PNG', p.preview.sha256],
+  ]
+  return `<p>Retrieved from IRSA ${stampTime(Date.parse(p.fetchedAt))}<br>
+ Reference range JD ${p.jdstartref} – ${p.jdendref}</p>
+ <p>Independent stretch · ${p.preview.low} to ${p.preview.high} DN. Compare magnitudes on the light curve.</p>
+ <details><summary>Packet and pixel evidence</summary>
+ <p>Programme ${p.programid} · Filter ${p.fid} · Processing ID ${esc(p.pid)}<br>
+ Packet exposure JD ${esc(p.packetJd)}<br>Measurement JD ${esc(p.measurementJd)} · UTC assumed</p>
+ <p>Archive member<br><code>${esc(p.member)}</code></p>
+ <p>Cutout<br><code>${esc(p.product.file)}</code><br>${esc(p.native)} · ${p.product.invalid} invalid pixels</p>
+ <p>${esc(p.render)}<br>${esc(p.stretch)}</p>
+ <h3>SHA-256</h3>
+ ${hashes.map(([label, digest]) => `<p>${label}<br><code>${esc(digest)}</code></p>`).join('')}
+ </details>`
+}
 export function comparison(d: Observation, i: number) {
   const im = d.cutouts[i]
-  const receipt = im.receivedAt != null ? 'Image received ' + stampTime(im.receivedAt) : ''
+  const receipt =
+    im.receivedAt != null
+      ? (im.provenance ? 'Simulated delivery ' : 'Image received ') + stampTime(im.receivedAt)
+      : ''
   return `<div class="tabs">${d.cutouts.map((s, n) => `<button aria-pressed="${n === i}" data-image="${n}">${kindName(s.kind)}</button>`).join('')}</div>
  <div class="enlarged">${image(im)}</div>
  <p class="imageReceipt">${esc(im.note)} ${receipt}</p>
  <p>${esc(d.objectId)} · ${esc(d.band)} band<br>Detection <code>${esc(d.candid)}</code></p>
  <p>Observed at ${stampTime(d.observedAt)}<br>Measurement received ${stampTime(d.availableAt)}</p>
  <p>${im.kind === 'Template' ? 'The reference may combine several epochs. ' : ''}Preview brightness scales may differ.</p>
- ${external(im.sourceUrl, 'ZTF via Fink')}${archiveWarning}`
+ ${im.provenance ? provenance(im.provenance) : ''}
+ ${external(im.sourceUrl, im.provider ?? 'ZTF via Fink')}${archiveWarning}`
+}
+function origin(e: CaseView, obs?: Observation) {
+  return esc(e.mission) + (obs?.cutouts.some((im) => im.provenance) ? ' · IRSA cutouts' : '')
 }
 export function details(
   e: CaseView | undefined,
@@ -65,7 +95,7 @@ export function details(
 ) {
   if (!e && !sample) return ''
   const name = esc(sample?.id ?? e!.name)
-  const sub = sample ? 'Simulated marker' : esc(e!.mission) + ' <em>·</em> ' + esc(e!.type)
+  const sub = sample ? 'Simulated marker' : origin(e!, obs) + ' <em>·</em> ' + esc(e!.type)
   const toolbar = `<div class="detailsHead"><h2>Event details</h2>${!sample ? btn('bookmark', saved ? 'Remove bookmark' : 'Save event', 'bookmark', 21) : ''}${btn('close', 'Close details', 'close', 25)}</div>`
   const mobile = `<button data-act="sheet" class="summary" aria-expanded="${expanded}"><b>${name}</b><span>${sample ? 'Simulated marker' : obs?.inside ? 'Optical candidate' : esc(e!.type)}</span>${icon(expanded ? 'down' : 'up')}</button>`
   const intro = `${mobile}<div class="sheetInside">${toolbar}<h1>${name}</h1><p class="origin">${sub}</p>`
@@ -141,7 +171,7 @@ function curve(rows: Observation[], selected: Observation) {
 }
 export function evidence(e: CaseView, o?: Observation) {
   const p = e.position
-  return `<p>${esc(e.mission)} · ${esc(e.type)}</p>
+  return `<p>${origin(e, o)} · ${esc(e.type)}</p>
  ${p ? `<p>${esc(p.instrument)} reports a ${p.radiusArcsec}″ radius at ${Math.round(p.confidence * 100)}% confidence. This confidence describes the position uncertainty. The chance of a shared origin is unknown.</p>` : ''}
  ${
    o

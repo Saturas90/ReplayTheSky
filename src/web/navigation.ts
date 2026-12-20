@@ -7,6 +7,8 @@ export function readLink() {
 }
 
 export function compatible(link: URLSearchParams, s: Snapshot) {
+  // IRSA links have always identified a single process-local revision.
+  if (s.source === 'rust-irsa' && link.getAll('revision').length !== 1) return false
   if (s.source !== link.get('set') || (link.has('revision') && link.get('revision') !== s.revision))
     return false
   for (const [k, v] of Object.entries(policy)) if (link.has(k) && link.get(k) !== v) return false

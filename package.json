@@ -12,6 +12,7 @@
     "start": "npm run build && node scripts/rust-ui.mjs workspace",
     "demo": "npm run demo:rust",
     "demo:rust": "npm run build && node scripts/rust-ui.mjs ztf",
+    "demo:rust:irsa": "npm run build && node scripts/rust-ui.mjs irsa",
     "demo:rust:synthetic": "npm run build && node scripts/rust-ui.mjs two-epochs",
     "demo:rust:pilot": "npm run build && node scripts/rust-ui.mjs pilot",
     "test": "npm run test:rust && vitest run",

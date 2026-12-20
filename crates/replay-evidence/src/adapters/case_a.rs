@@ -1,4 +1,5 @@
 //! Attributed factual selections. The delivery schedule is entirely synthetic.
+pub mod irsa;
 pub mod media;
 pub mod ztf;
 

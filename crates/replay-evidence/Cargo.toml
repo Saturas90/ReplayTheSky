@@ -5,27 +5,23 @@ edition = "2024"
 publish = false
 
 [dependencies]
+apache-avro = "=0.23.0"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+flate2 = "=1.1.11"
 html5gum = { version = "0.9", default-features = false }
 httpdate = "1"
+png = "=0.18.1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value", "float_roundtrip"] }
 serde_path_to_error = { version = "0.1", default-features = false }
 sha2 = "0.10"
+tar = { version = "=0.4.47", default-features = false }
 tokio = { version = "1", features = ["rt", "net", "time"] }
 
 [dev-dependencies]
-apache-avro = "=0.23.0"
 base64 = "0.22"
-flate2 = "=1.1.11"
 http = "1"
 http-body = "1"
 httparse = "1.10.1"
-png = "=0.18.1"
-tar = { version = "=0.4.47", default-features = false }
-
-[[example]]
-name = "qualify_ztf"
-test = true

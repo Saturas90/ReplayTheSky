@@ -234,14 +234,28 @@ function restoreLink(link: URLSearchParams) {
   simulated = link.get('sample') ?? ''
   atlas.active = link.get('view') !== 'map'
   const event = current()
-  if ((name && !event) || (simulated && (!sample() || name))) {
-    selected = simulated = ''
+  const point = link.get('candid')
+  const image = link.get('image')
+  const inspection = image !== null || link.has('evidence')
+  // Never let render() or saveView() default to another observation after
+  // rejecting a link, even when only the camera or filters failed validation.
+  const unavailable = () => {
+    selected = simulated = locator = candid = ''
     switchTab('events')
     get('announcer').textContent = 'Case unavailable at this time. Choose from Events.'
     return false
   }
+  if (
+    (name && !event) ||
+    (simulated && (!sample() || name)) ||
+    (point !== null &&
+      (!point ||
+        link.getAll('candid').length !== 1 ||
+        !event?.detections.some((d) => d.candid === point))) ||
+    (image !== null && (!point || link.getAll('image').length !== 1 || !/^[012]$/.test(image)))
+  )
+    return unavailable()
   const position = link.get('position')
-  const point = link.get('candid')
   const target = link.get('tab')
   if (target === 'events' || target === 'saved') switchTab(target)
   // Parameters from a later position or detection cannot supply a camera,
@@ -249,24 +263,25 @@ function restoreLink(link: URLSearchParams) {
   if (
     !requested ||
     (link.has('viewportAt') && link.get('viewportAt') !== viewportAt()) ||
-    (link.has('image') && !event?.detections.length) ||
     link.getAll('compare').some((id) => !event?.fieldLayers.some((p) => p.fieldId === id)) ||
     link
       .getAll('instrument')
       .some((id) => !state.events.some((e) => e.directions.some((p) => p.instrument === id))) ||
     (position && !event?.directions.some((p) => locationId(p) === position)) ||
-    (point && !event?.detections.some((d) => d.candid === point)) ||
     Number(link.get('at')) !== state.at ||
     (state.observed !== undefined && Number(link.get('observed')) !== state.observed)
   )
-    return false
+    return inspection || event?.detections.length ? unavailable() : false
   setFilters(requested)
   if ((event && !matches(event, filters)) || (simulated && filterCount(filters))) {
+    if (inspection || point !== null) return unavailable()
     selected = simulated = ''
     return false
   }
   locator = position ?? ''
   candid = point ?? ''
+  // Report-only evidence (including an alternate position) has no observation.
+  if (inspection && (selection().obs?.candid ?? null) !== point) return unavailable()
   open = !link.has('closed')
   expanded = link.has('expanded')
   if (atlas.active) atlas.restore(link)
@@ -382,7 +397,7 @@ async function load(move: Move = {}, link?: URLSearchParams) {
             if (!focusControl(history.state?.returnTo))
               aside.querySelector<HTMLElement>('.sources [data-act="evidence"]')?.focus()
           }
-          if (image && /^[012]$/.test(image) && selection().obs) openImage(Number(image))
+          if (image && selection().obs) openImage(Number(image))
           else if (link.has('evidence')) openEvidence()
         }
         if (history.state?.searching) {
@@ -694,6 +709,10 @@ function openTime() {
   )
 }
 const replayModes = {
+  'rust-irsa': [
+    'Rust replay · IRSA cutouts',
+    'ZTF measurements come from Fink. The replay shows cutouts only after checking local IRSA packets against independent native pixel digests. Each preview uses its own stretch.',
+  ],
   'rust-ztf': [
     'Rust replay · Local ZTF previews',
     'The Rust evidence service pairs each observation with local ZTF images from Fink. Missing or mismatched images stay unavailable.',

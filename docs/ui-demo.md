@@ -79,3 +79,5 @@ The image package binds bytes to an exposure using filenames, source URLs and SH
 ## Implementation and evidence
 
 The Rust service starts through `scripts/rust-ui.mjs` and supplies fixed Case A evidence to the shared TypeScript UI. `fixtures/ui/replay.json` is a minimal image-free Rust manifest. The fixture also provides map markers. Images are delivered inline.
+
+The explicit local `npm run demo:rust:irsa` mode starts at 04:34 UTC and reads the two qualified IRSA archives described in the [qualification guide](issues/ISSUE-0014/qualification.md). It displays both verified trios on the separately labelled synthetic delivery schedule, starting at 08:05. Historical availability is unknown. The cache and revision identifier are scoped to one server process. Keep both archives and previews private. Use **Next change** to reach the 08:00 measurement on each day and again for the 08:05 packet check. In **Evidence**, open a cutout and expand its provenance. A missing or corrupt packet leaves its slots unverified. Restarting the server invalidates the old links. The separate Fink package cannot supply replacement pixels.

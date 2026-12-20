@@ -1385,6 +1385,12 @@ dialog::backdrop {
 dialog h3 {
   margin-top: 22px;
 }
+dialog summary {
+  cursor: pointer;
+  color: var(--mint);
+  padding: 10px 0;
+  min-height: 44px;
+}
 dialog p,
 article {
   margin: 12px 0;

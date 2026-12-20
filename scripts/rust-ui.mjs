@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { delimiter, join, resolve } from 'node:path'
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, delimiter, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { workspace } from './workspace.mjs'
 
@@ -44,6 +44,10 @@ if (mode === 'lint') {
   if (existsSync(join(localDemo, 'replay.json'))) {
     run('cargo', 'test', ...locked, '--lib', '--test', 'browser', '--', '--ignored', 'ztf')
   } else console.log('Skipped original ZTF tests. Private .local/demo package absent.')
+  const bindings = JSON.parse(readFileSync(join(root, 'docs/issues/ISSUE-0014/irsa.json'), 'utf8'))
+  if (bindings.every((b) => existsSync(join(root, '.local/qualification-0014', basename(b.uri))))) {
+    run('cargo', 'test', ...locked, '--test', 'browser', '--', '--ignored', 'irsa')
+  } else console.log('Skipped the two-archive IRSA check. Private pair absent.')
 } else if (mode === 'browser-tests') {
   run('cargo', 'build', ...locked, '--example', 'browser')
   run(process.execPath, 'tests/browser.mjs')
@@ -70,6 +74,7 @@ if (mode === 'lint') {
     ['ztf', ztf],
     ['test-server', ['--test-port', ...ztf]],
     ['two-epochs', ['--two-epochs']],
+    ['irsa', ['--irsa']],
     ['pilot', []],
   ])
   const args = modes.get(mode)

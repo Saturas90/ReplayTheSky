@@ -165,6 +165,7 @@ fn main() -> io::Result<()> {
     };
     let images;
     let package;
+    let packets;
     let (schedule, media, label) = match (args.next(), args.next(), args.next()) {
         (None, None, None) => (case_a::pilot(), view::Media::Pilot, "synthetic Rust pilot"),
         (Some(flag), None, None) if flag == "--two-epochs" => {
@@ -173,6 +174,15 @@ fn main() -> io::Result<()> {
                 case_a::two_epochs(),
                 view::Media::Synthetic(&images),
                 "two epochs with synthetic test images",
+            )
+        }
+        (Some(flag), None, None) if flag == "--irsa" => {
+            packets = case_a::irsa::Package::load()
+                .map_err(|_| io::Error::other("Invalid IRSA replay configuration"))?;
+            (
+                case_a::two_epochs(),
+                view::Media::Irsa(&packets),
+                "ZTF via IRSA · frozen local packets · simulated delivery",
             )
         }
         (Some(flag), Some(dir), None) if flag == "--ztf" && Path::new(&dir).is_absolute() => {
@@ -186,7 +196,7 @@ fn main() -> io::Result<()> {
         }
         _ => {
             return Err(io::Error::other(
-                "Usage: browser [--test-port] [--two-epochs | --ztf <absolute package directory>]",
+                "Usage: browser [--test-port] [--two-epochs | --irsa | --ztf <absolute package directory>]",
             ));
         }
     };

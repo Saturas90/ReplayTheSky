@@ -1,3 +1,5 @@
+#[path = "browser/irsa.rs"]
+mod irsa;
 #[path = "browser/overview.rs"]
 mod overview;
 #[path = "browser/prefixes.rs"]

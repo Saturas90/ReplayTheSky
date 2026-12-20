@@ -43,19 +43,19 @@ pub fn first_releases<'a>(
     first.into_values()
 }
 
-pub enum Slot<'a> {
+pub enum Slot<T> {
     Missing,
     Ambiguous,
     Invalid,
-    Image(ZtfRaster<'a>),
+    Image(T),
 }
 
 /// Keep ties unresolved, including when one of the possibilities has pixels.
-pub fn for_measurement<'a>(
+pub fn for_measurement<T>(
     evaluation: &Evaluation<'_>,
     measurement: &Detection,
-    lookup: impl FnOnce(DetectionKey<'_>) -> Slot<'a>,
-) -> Slot<'a> {
+    lookup: impl FnOnce(DetectionKey<'_>) -> Slot<T>,
+) -> Slot<T> {
     let key = DetectionKey {
         object_id: &measurement.object_id,
         candid: &measurement.candid,
@@ -84,7 +84,7 @@ pub fn select<'a>(
     kind: Kind,
     releases: &[ZtfRaster<'a>],
     verify: impl Fn(&[u8], Kind, &Detection) -> bool,
-) -> Slot<'a> {
+) -> Slot<ZtfRaster<'a>> {
     for_measurement(evaluation, measurement, |key| {
         let mut eligible = first_releases(releases, evaluation.cutoff)
             .filter(|r| r.detection == key && r.kind == kind);

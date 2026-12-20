@@ -2,6 +2,7 @@
 // in this crate, run node tests/browser.mjs with the same CARGO_TARGET_DIR.
 import { overview } from './browser/sky.mjs'
 import { field } from './browser/field.mjs'
+import { irsa } from './browser/irsa.mjs'
 import { controlledReplay, navigation } from './browser/replay.mjs'
 import { chromium, expect } from '@playwright/test'
 import assert from 'node:assert/strict'
@@ -71,6 +72,7 @@ async function checkHttp() {
     [431, '/', local + '\r\nX-Long: ' + 'x'.repeat(8192)],
     [404, '/api/cutouts/anything.png'],
     [404, '/.local/demo/replay.json'],
+    [404, '/.local/qualification-0014/ztf_20260322316250_000417_zg_c14_o_q2_alerts_ztf.tar.gz'],
     [404, '/%2e%2e/Cargo.toml'],
     [404, '/fixtures/a/evidence/44084.json'],
     [404, '/fixtures/a/media/22-science.png'],
@@ -732,6 +734,10 @@ const controls = JSON.parse(
 )
 const browser = await chromium.launch()
 try {
+  await withServer(['--irsa'], async () => {
+    await irsa(await freshPage(browser, 1280, 800), origin)
+    await irsa(await freshPage(browser, 390, 844), origin)
+  })
   await withServer(['--ztf', resolve('../../fixtures/ui')], async () => {
     await demoLayers(browser, 1280, 800)
     await demoLayers(browser, 390, 844)

@@ -334,7 +334,12 @@ impl Package {
             .filter(move |&at| at <= cutoff)
     }
 
-    pub fn select(&self, evaluation: &Evaluation<'_>, d: &Detection, kind: Kind) -> Slot<'_> {
+    pub fn select(
+        &self,
+        evaluation: &Evaluation<'_>,
+        d: &Detection,
+        kind: Kind,
+    ) -> Slot<ZtfRaster<'_>> {
         for_measurement(evaluation, d, |key| {
             let Some(frame) = self
                 .frames

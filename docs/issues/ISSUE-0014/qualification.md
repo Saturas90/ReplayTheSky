@@ -14,13 +14,13 @@ From `crates/replay-evidence`, provision dependencies online and then run the ch
 
 ```sh
 cargo fetch --locked
-cargo test --locked --offline --example qualify_ztf
+cargo test --locked --offline --lib irsa
 cargo run --locked --offline --example qualify_ztf
 ```
 
 The example takes no arguments. It checks archive and member digests, object and detection identities, exposure fields, cutout names, FITS data, native pixels and invalid masks. Incorrect IDs, altered archives, duplicate members and unsupported FITS layouts fail. A successful run creates a `verified-<timestamp>` directory under `.local/qualification-0014` with `report.json` and six PNGs. The report records binding, digests, orientation and independent image stretches. Previews are not photometric comparisons.
 
-On 2026-12-20 fastavro 1.14.0 independently decoded detections 3367316265315015017 and 3371321755315015006 for ZTF26aaonmha. All six native pixel hashes and invalid masks matched. No values were invalid. The check covered 23,814 grey and alpha pairs. This does not qualify Fink PNGs, change the demo or establish historical availability. ISSUE-0015 remains separate.
+On 2026-12-20 fastavro 1.14.0 independently decoded detections 3367316265315015017 and 3371321755315015006 for ZTF26aaonmha. All six native pixel hashes and invalid masks matched. No values were invalid. The check covered 23,814 grey and alpha pairs. This does not qualify Fink PNGs or establish historical availability. ISSUE-0015 uses the qualified packets in the explicit local IRSA demo.
 
 Credit IRSA and ZTF. See [IRSA terms sections 1.1–1.4](https://irsa.ipac.caltech.edu/data_use_terms.html), the [IRSA ZTF overview](https://irsa.ipac.caltech.edu/onlinehelp/ztf/ztf/overview.html), [IRSA service citation](https://doi.org/10.26131/IRSA539) and [ZTF releases](https://www.ztf.caltech.edu/ztf-public-releases.html). IRSA describes CC0 for most public holdings, not a blanket licence. These terms do not transfer Fink or ALeRCE rights.
 

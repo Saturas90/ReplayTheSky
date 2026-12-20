@@ -15,12 +15,40 @@ export interface Position extends Direction {
   availableAt: number
 }
 export type ImageKind = 'Template' | 'Science' | 'Difference'
+export interface IrsaProvenance {
+  fetchedAt: string
+  availableAt: null
+  archiveSha256: string
+  member: string
+  memberSha256: string
+  pid: string
+  packetJd: string
+  measurementJd: string
+  fid: number
+  programid: number
+  jdstartref: number
+  jdendref: number
+  product: {
+    file: string
+    gzipSha256: string
+    fitsSha256: string
+    pixelsSha256: string
+    invalid: number
+    invalidMask: string
+  }
+  preview: { file: string; sha256: string; low: number; high: number }
+  native: string
+  render: string
+  stretch: string
+}
 export interface Stamp {
   kind: ImageKind
   src: string | null
   sourceUrl: string
   note: string
   receivedAt: number | null
+  provider?: 'ZTF via IRSA'
+  provenance?: IrsaProvenance | null
 }
 export interface Observation extends Direction {
   assessment: 'proposed' | 'supported'
@@ -75,7 +103,7 @@ export interface Sample extends Direction {
   type: 'X-ray' | 'Gamma-ray' | 'Optical'
 }
 export interface Snapshot {
-  source: 'rust-pilot' | 'rust-two-epochs' | 'rust-ztf'
+  source: 'rust-pilot' | 'rust-two-epochs' | 'rust-ztf' | 'rust-irsa'
   revision: string
   at: number
   /** Exposure display cutoff within the fixed delivery snapshot at `at`. */
