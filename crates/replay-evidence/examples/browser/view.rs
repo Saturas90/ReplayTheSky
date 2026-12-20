@@ -145,20 +145,23 @@ fn drawable_circle(cone: &Cone<'_>) -> bool {
     p.shape == "circle" && p.radius_arcsec.is_some()
 }
 
+fn instrument<'a>(cone: &'a Cone<'_>, media: Media<'_>) -> Cow<'a, str> {
+    if media.is_demo() {
+        Cow::Owned(format!("EP/{}", cone.position.instrument))
+    } else {
+        Cow::Borrowed(&cone.position.instrument)
+    }
+}
+
 fn position(cone: &Cone<'_>, media: Media<'_>, ordinal: usize) -> Result<Value, Error> {
     let Request::Circular(number) = cone.source.request else {
         return Err(Error::InvalidFixture);
     };
     let p = cone.position;
-    let instrument = if media.is_demo() {
-        Cow::Owned(format!("EP/{}", p.instrument))
-    } else {
-        Cow::Borrowed(p.instrument.as_str())
-    };
     Ok(json!({
         "overview": Overview::from_position(p), "ordinal": ordinal,
         "fieldId": format!("{number}/{}/{ordinal}", cone.source.sha256),
-        "instrument": instrument, "frame": p.frame, "raDeg": p.ra_deg, "decDeg": p.dec_deg,
+        "instrument": instrument(cone, media), "frame": p.frame, "raDeg": p.ra_deg, "decDeg": p.dec_deg,
         "radiusArcsec": p.radius_arcsec, "confidence": p.confidence, "circularId": number,
         "url": format!("https://gcn.nasa.gov/circulars/{number}"),
         "availableAt": cone.source.received_at.timestamp_millis()
@@ -440,6 +443,13 @@ pub fn payload(
             .map(|centre| observations(&evaluation, centre, media, observed))
             .transpose()?
             .unwrap_or_default();
+        // Opening is the first received report, independent of publication,
+        // later refinements and the optional exposure display cursor.
+        let mut opened_at = entry.received_at.timestamp_millis();
+        let mut instruments = BTreeSet::new();
+        if !detections.is_empty() {
+            instruments.insert(Cow::Borrowed("ZTF"));
+        }
         let mut reports = Vec::new();
         for receipt in &prefix.entries {
             let Evidence::Circular(report) = &receipt.evidence else {
@@ -451,6 +461,7 @@ pub fn payload(
             let source = Source::from(receipt);
             let number = &report.number;
             let available = receipt.received_at.timestamp_millis();
+            opened_at = opened_at.min(available);
             let step = match (media, number.as_str()) {
                 (Media::Ztf(_), "44068") => "First alert".into(),
                 (Media::Ztf(_), "44075") => "Position refined".into(),
@@ -471,6 +482,7 @@ pub fn payload(
             if cones.peek().is_some() {
                 label.push_str(" Replay ·");
                 for cone in cones {
+                    instruments.insert(instrument(cone, media));
                     if drawable_circle(cone) {
                         positions.push(locate(cone)?);
                     } else if cone.position.shape == "circle"
@@ -546,6 +558,7 @@ pub fn payload(
             .then_some("No stationary J2000 point in the eligible reports");
         events.push(json!({
             "name": name, "mission": mission, "type": "X-ray transient",
+            "openedAt": opened_at, "instruments": instruments,
             "position": selected.map(locate).transpose()?,
             "directions": locations, "fieldLayers": layers, "unmappedReason": reason,
             "reports": reports, "detections": detections

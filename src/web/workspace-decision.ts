@@ -52,7 +52,7 @@ export type Decision = {
 export function citation(
   snapshot: Received,
   index: number,
-  claim?: number | null,
+  claim?: number | 'withdrawal' | null,
   original?: NonNullable<Received['lookup']>,
 ) {
   const report = snapshot.cases.reports[index]
@@ -67,10 +67,17 @@ export function citation(
   const name = 'GCN ' + number + (version ? ' · v' + version : '')
   const ref = link(
     name,
-    reportRoute(original?.revision ?? snapshot.revision, sha256, anchor),
+    reportRoute(
+      original?.revision ?? snapshot.revision,
+      sha256,
+      anchor,
+      original && original.revision !== snapshot.revision ? undefined : snapshot.display,
+    ),
     'citation',
   )
-  ref.append(el('small', sha256.slice(0, 8) + (claim == null ? '' : ' · Claim ' + (claim + 1))))
+  ref.append(
+    el('small', sha256.slice(0, 8) + (typeof claim === 'number' ? ' · Claim ' + (claim + 1) : '')),
+  )
   return ref
 }
 
@@ -192,7 +199,10 @@ function measurements(snapshot: Received, decision: Decision, selected: number) 
         : o.candid + ' · No comparison',
     show,
     selected,
-    (observation) => history.pushState(null, '', href + '&observation=' + observation),
+    (observation) => {
+      const depth = history.state?.fromList
+      history.pushState(depth ? { fromList: depth + 1 } : null, '', href + '&observation=' + observation)
+    },
   )
 }
 

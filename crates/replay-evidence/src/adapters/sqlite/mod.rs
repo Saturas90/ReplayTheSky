@@ -1,5 +1,7 @@
 //! One application profile per local store. The database and blobs directory
 //! are private operational data. No provider identifier is ever a path.
+mod events;
+pub use events::{EventView, Visit};
 mod facts;
 mod files;
 mod gcn;

@@ -1,6 +1,7 @@
 import type { Received, Span } from './workspace'
 import { citation, explanation, states, type Decision } from './workspace-decision'
-import { el, fold, link, utc } from './workspace-dom'
+import { el, fold, link, options, utc, selectEvent } from './workspace-dom'
+import { eventField, eventList } from './workspace-events'
 import { lookupKey, route } from './workspace-fink'
 
 type Episode = {
@@ -25,12 +26,24 @@ export type Assessment = {
   current: number[]
 }
 
-export function caseRoute(snapshot: Received, event?: string, latest = false) {
+function caseBase(snapshot: Received, latest: boolean) {
   const pin = snapshot.lookup ? '&lookup=' + lookupKey(snapshot.lookup) : ''
-  return '#revision=' + (latest ? 'latest' : snapshot.revision) + pin + (event ? '&event=' + event : '')
+  return '#revision=' + (latest ? 'latest' : snapshot.revision) + pin
 }
 
-function pinInfo(snapshot: Received) {
+export function reviewBase(snapshot: Received) {
+  return '#revision=latest&review=' + snapshot.revision
+}
+
+export function caseRoute(snapshot: Received, event?: string, latest = false) {
+  return (
+    caseBase(snapshot, latest) +
+    (latest ? '' : options(snapshot.display)) +
+    (event ? '&event=' + event : '')
+  )
+}
+
+export function pinInfo(snapshot: Received) {
   const { lookup, lookupReport } = snapshot
   const info = el('div', '', 'pin-info')
   if (!lookup || lookupReport === null) {
@@ -52,7 +65,10 @@ function pinInfo(snapshot: Received) {
         lookup.handle.slice(0, 8),
       ].join(' · '),
     ),
-    link('Reports only', '#revision=' + snapshot.revision),
+    link(
+      'Reports only',
+      '#revision=' + snapshot.revision + (snapshot.display.hideMap ? '&map=off' : ''),
+    ),
   )
   if (lookup.progress !== 'complete') info.append(el('small', 'Incomplete lookup', 'conflict'))
   return info
@@ -66,33 +82,8 @@ function eventLink(snapshot: Received, item: Episode, subtitle: string) {
   return entry
 }
 
-function eventList(snapshot: Received, root: HTMLElement) {
+function disputed(snapshot: Received, root: HTMLElement) {
   const { assessment } = snapshot
-  const counts = new Map<string, number>()
-  for (const i of assessment.current) {
-    const id = assessment.decisions[i].caseId
-    counts.set(id, (counts.get(id) ?? 0) + 1)
-  }
-  const active = el('div', '', 'event-index')
-  const historical = el('div', '', 'event-index')
-  for (const item of assessment.events) {
-    if (item.closedAt) historical.append(eventLink(snapshot, item, 'Closed ' + utc(item.closedAt)))
-    else {
-      const n = counts.get(item.id) ?? 0
-      active.append(
-        eventLink(
-          snapshot,
-          item,
-          n ? n + (n === 1 ? ' assessment' : ' assessments') : 'No assessed candidates',
-        ),
-      )
-    }
-  }
-  root.append(el('h2', 'Active events'))
-  if (active.childElementCount) root.append(active)
-  else root.append(el('p', 'No event could be identified from these reports.'))
-  if (historical.childElementCount)
-    root.append(fold('Historical events (' + historical.childElementCount + ')', historical))
   if (assessment.withheldDiscussions.length) {
     const disputed = el('section', '', 'open-discussions')
     disputed.append(
@@ -166,7 +157,7 @@ function lineage(snapshot: Received, event: Episode) {
   return panel
 }
 
-function decisions(snapshot: Received, event: Episode, selected?: string) {
+function decisions(snapshot: Received, event: Episode, base: string, selected?: string) {
   const { current, decisions } = snapshot.assessment
   const list = el('section', '', 'decisions')
   const suggestions = el('div')
@@ -174,7 +165,7 @@ function decisions(snapshot: Received, event: Episode, selected?: string) {
   const earlier = el('div')
   function entry(i: number, historical = false) {
     const item = decisions[i]
-    const row = link('', caseRoute(snapshot, event.id) + '&decision=' + i, 'decision-entry')
+    const row = link('', base + '&decision=' + i, 'decision-entry')
     const name = el('strong', item.object)
     name.append(el('span', states[item.state], 'state ' + item.state))
     row.append(name, el('small', item.reason))
@@ -213,13 +204,15 @@ function decisions(snapshot: Received, event: Episode, selected?: string) {
 export function savedCaseLink(root: HTMLElement) {
   const back = history.state
   if (root.dataset.route !== location.hash || back?.caseRoute !== location.hash) return
-  const item = root.querySelectorAll('a')[back.link]
-  return item?.hash === back.href ? item : undefined
+  if (back.sky) return
+  const links = root.querySelectorAll('a')
+  const item = links[back.link]
+  return item?.hash === back.href ? item : [...links].find((item) => item.hash === back.href)
 }
 
 // Save the activating link only for this exact route. Nested disclosures
 // reopen on Back, including a historical identity or superseded decision.
-function remember(root: HTMLElement, previous: string) {
+export function remember(root: HTMLElement, previous = '') {
   root.dataset.route = location.hash
   const priorDecision = previous.split('&observation=')[0]
   const source =
@@ -243,13 +236,30 @@ function remember(root: HTMLElement, previous: string) {
     if (!source) return
     history.replaceState(
       {
+        ...history.state,
         caseRoute: location.hash,
+        control: undefined,
+        sky: undefined,
         instrument: root.querySelector<HTMLSelectElement>('.analysis select')?.selectedIndex,
         link: [...root.querySelectorAll('a')].indexOf(source),
         href: source.hash,
       },
       '',
     )
+    const fromList = history.state?.fromList
+    const nested = fromList && source.matches('.decision-entry, #close-decision, .sky-title .toggle-map')
+    const opensEvent = source.matches('.event-entry, .visit-change a') && source.hash.includes('&event=')
+    if (
+      (opensEvent || nested) &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      !event.altKey &&
+      event.button === 0
+    ) {
+      event.preventDefault()
+      selectEvent(source.hash, nested ? fromList + 1 : 1)
+    }
   })
 }
 
@@ -259,11 +269,14 @@ type Selection = {
   previous: string
   observation: number
   positions?: HTMLElement
+  point: number
+  signal: AbortSignal
+  acknowledge: () => void
 }
 
 export function casesAt(
   snapshot: Received,
-  { event, decision, observation, previous, positions }: Selection,
+  { event, decision, observation, previous, positions, point, signal, acknowledge }: Selection,
 ) {
   const root = el('div', '', 'case-view')
   if (event) {
@@ -277,26 +290,34 @@ export function casesAt(
     )
   }
   root.append(
-    el('p', 'Reconstructed from local receipts · Physical identity remains open.'),
+    el(
+      'p',
+      event
+        ? 'Reconstructed from local receipts · Physical identity remains open.'
+        : 'Local receipts · Physical identity remains open.',
+    ),
     pinInfo(snapshot),
   )
+  const href = (id: string) => caseRoute(snapshot, id)
   if (snapshot.assessment.limited) {
     root.append(
       el('p', 'Assessment limit reached. Event history and candidates are unavailable.', 'warning'),
     )
-  } else if (!event) eventList(snapshot, root)
-  else {
+  } else if (!event) {
+    const base = snapshot.display.latest ? reviewBase(snapshot) : caseBase(snapshot, false)
+    root.append(eventList(snapshot, base, href, acknowledge, signal))
+    disputed(snapshot, root)
+  } else {
     const columns = el('div', '', 'case-columns')
-    const list = decisions(snapshot, event, decision)
+    const base = caseRoute(snapshot, event.id) + (point ? '&point=' + point : '')
+    const list = decisions(snapshot, event, base, decision)
     if (positions) list.append(positions)
     const changes = lineage(snapshot, event)
     if (decision !== undefined) {
-      columns.append(
-        list,
-        explanation(snapshot, Number(decision), caseRoute(snapshot, event.id), observation),
-      )
+      columns.append(list, explanation(snapshot, Number(decision), base, observation))
       root.append(columns, fold('Event history and related events', changes))
     } else {
+      list.prepend(eventField(snapshot, signal, href, event.id, point))
       columns.append(list, changes)
       root.append(columns)
     }

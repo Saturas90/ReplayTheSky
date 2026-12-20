@@ -224,7 +224,7 @@ fn opening_fails_closed_on_ledger_or_catalog_drift_and_newer_schemas() -> TestRe
         "DELETE FROM migrations WHERE version=2",
         "DROP INDEX availability",
         "ALTER TABLE receipts ADD COLUMN altered TEXT",
-        "PRAGMA user_version=4",
+        "PRAGMA user_version=5",
         "PRAGMA user_version=0",
     ] {
         with_scratch(|dir| {

@@ -36,7 +36,7 @@ Choose **Whole sky** to return to the overview. Select a case symbol or use the 
 
 Choose **Knowledge** to move the knowledge cutoff. Choose **Observations** to move through exposures within the fixed knowledge snapshot. The fixed cutoff remains visible and the observation cursor does not unlock later evidence. **Skip to next change** advances to the next change, and **Skip gaps during play** enables skipping during playback with the elapsed interval announced. Use browser Back to restore a previous deliberate view, including its selection, time and focus.
 
-These controls operate on frozen demo data. Persistent revisions, the broader last-visit and event filters, and additional real clock modes remain future work in ISSUE-0010, ISSUE-0018 and ISSUE-0019 respectively.
+These controls operate on frozen demo data. Search event names and eligible aliases, or filter by opening time in UTC, instrument and status. The list and map share the filters and show mapped and unmapped counts. Rewinding limits results to evidence available at the cursor. Deliberate filters and selections can be restored with the link or browser Back. Saved favourites are separate from workspace visits. Additional real clock modes remain future work in ISSUE-0019.
 
 ## Projection contract
 

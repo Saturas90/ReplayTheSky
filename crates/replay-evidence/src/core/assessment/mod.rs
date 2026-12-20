@@ -50,7 +50,7 @@ pub(crate) struct Scope {
     pub link: Option<Link>,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Serialize)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum State {
     Supported,
@@ -308,17 +308,7 @@ fn sweep(
 ) -> Option<Assessment> {
     let mut result = Assessment::new(false);
     let mut lineage = Lineage::default();
-    let editions: Vec<_> = reports
-        .iter()
-        .map(|r| Edition {
-            number: &r.number,
-            version: r.version.as_deref(),
-            edited_on: r.edited_on,
-            available_by: r.received_at,
-            pairing: None,
-            positions: vec![],
-        })
-        .collect();
+    let editions = Edition::chronology(reports);
     let mut documents = Documents::new();
     let mut status = vec![Status::Earlier; reports.len()];
     let mut pairs = BTreeMap::<Key<'_>, Evidence<'_>>::new();
@@ -447,20 +437,20 @@ fn sweep(
 pub(crate) fn evaluate(
     reports: &[Report],
     analysis: &Analysis,
-    scopes: Vec<Scope>,
+    scopes: &mut [Scope],
     lookup: Option<Selected<'_>>,
 ) -> Assessment {
     let mut budget = 1_000_000;
     let rows = lookup.map_or_else(|| Some(vec![]), |selected| selected.detections(&mut budget));
-    let Some(mut result) = rows.and_then(|rows| sweep(reports, analysis, &scopes, &rows, budget))
+    let Some(mut result) = rows.and_then(|rows| sweep(reports, analysis, scopes, &rows, budget))
     else {
         return Assessment::new(true);
     };
-    for (i, scope) in scopes.into_iter().enumerate() {
-        if let Some(link) = scope.link {
+    for (i, scope) in scopes.iter_mut().enumerate() {
+        if let Some(link) = scope.link.take() {
             result.links.insert(i, link);
         }
-        if let Some(action) = scope.withdrawal {
+        if let Some(action) = scope.withdrawal.take() {
             result.withdrawals.insert(i, action);
         }
     }

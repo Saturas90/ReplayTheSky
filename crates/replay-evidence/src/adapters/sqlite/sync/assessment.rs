@@ -3,7 +3,7 @@
 use super::*;
 use crate::adapters::circulars;
 use crate::app::Repository;
-use crate::core::assessment::{self, Assessment, Selected};
+use crate::core::assessment::{self, Assessment, Scope, Selected};
 use serde::Serialize;
 
 #[derive(Clone, Copy)]
@@ -37,6 +37,18 @@ impl SqliteStore<Circulars> {
         cutoff: UtcTime,
         pin: Option<LookupPin<'_>>,
     ) -> Result<Assessed> {
+        self.assessed_with_scopes(revision, cutoff, pin)
+            .map(|(assessed, _)| assessed)
+    }
+
+    // Keep the already resolved, direct claim scopes for the display index.
+    // Links and withdrawals move into the assessment as usual.
+    pub(in crate::adapters::sqlite) fn assessed_with_scopes(
+        &self,
+        revision: &str,
+        cutoff: UtcTime,
+        pin: Option<LookupPin<'_>>,
+    ) -> Result<(Assessed, Vec<Scope>)> {
         let selected = if let Some(pin) = pin {
             // A pin from another publication can contribute prior work
             // only when its whole report membership belongs to this view.
@@ -61,7 +73,7 @@ impl SqliteStore<Circulars> {
         } else {
             None
         };
-        let (view, scopes) = circulars::scoped(&self.read(revision, cutoff)?, cutoff)?;
+        let (view, mut scopes) = circulars::scoped(&self.read(revision, cutoff)?, cutoff)?;
         let reports = &view.cases.reports;
         let (assessment, lookup_report, lookup) = if let Some((pin, journal, original)) = selected {
             // The plan authenticates the raw pin in its own publication.
@@ -97,24 +109,27 @@ impl SqliteStore<Circulars> {
             let assessment = if run.assessment_limited {
                 Assessment::new(true)
             } else {
-                assessment::evaluate(reports, &view.reconciliation, scopes, Some(selected))
+                assessment::evaluate(reports, &view.reconciliation, &mut scopes, Some(selected))
             };
             // Reverify every witness and its bytes before returning either
             // the derived view or the pinned lookup.
             (assessment, Some(report), Some(journal.snapshot(run)?))
         } else {
             (
-                assessment::evaluate(reports, &view.reconciliation, scopes, None),
+                assessment::evaluate(reports, &view.reconciliation, &mut scopes, None),
                 None,
                 None,
             )
         };
-        Ok(Assessed {
-            revision: revision.into(),
-            view,
-            assessment,
-            lookup_report,
-            lookup,
-        })
+        Ok((
+            Assessed {
+                revision: revision.into(),
+                view,
+                assessment,
+                lookup_report,
+                lookup,
+            },
+            scopes,
+        ))
     }
 }

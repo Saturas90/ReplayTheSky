@@ -3,7 +3,7 @@
 use super::{
     Angle, UtcTime, angles,
     position::{PositionDecision, decide_region},
-    reports::Span,
+    reports::{Report, Span},
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -120,6 +120,20 @@ enum Order<'a> {
 }
 
 impl Edition<'_> {
+    pub(super) fn chronology(reports: &[Report]) -> Vec<Edition<'_>> {
+        reports
+            .iter()
+            .map(|r| Edition {
+                number: &r.number,
+                version: r.version.as_deref(),
+                edited_on: r.edited_on,
+                available_by: r.received_at,
+                pairing: None,
+                positions: vec![],
+            })
+            .collect()
+    }
+
     fn order(&self) -> Order<'_> {
         if let Some(version) = self.version {
             let digits = version.trim_start_matches('0');

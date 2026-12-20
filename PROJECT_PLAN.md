@@ -70,7 +70,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ISSUE-0015 | [Load, verify, cache and display real image bytes](docs/data-sources.md#image-binding), A4, C14 | BACKLOG | P1 | M | 0013, 0014 | B |
 | ISSUE-0016 | [Reconcile multiple instruments and out-of-order versions](docs/acceptance.md#case-b), B1–B3 | DONE | P0 | M | 0011 | B |
 | ISSUE-0017 | [Reassess alternatives, conflict, withdrawal, split and merge](docs/event-correlation.md#deterministic-evaluation), C07–C18 | DONE | P0 | M | 0013, 0016 | B |
-| ISSUE-0018 | [Search and filter events, review changes since last visit](docs/sky-map-and-replay.md#one-view-at-a-time), UI2 | READY | P1 | M | 0009, 0017 | B |
+| ISSUE-0018 | [Search and filter events, review changes since last visit](docs/sky-map-and-replay.md#one-view-at-a-time), UI2 | DONE | P1 | M | 0009, 0017 | B |
 | ISSUE-0019 | [Public, local and archive clocks across all views](docs/event-correlation.md#what-was-knowable), TIME1 with pinned conversions | BACKLOG | P0 | M | 0012, 0015, 0018 | B |
 | ISSUE-0020 | [Restore to a clean store and verify import health](docs/architecture.md#adr-006--operations-and-recovery), DB1 | BACKLOG | P1 | M | 0019 | B |
 | ISSUE-0021 | [Run offline checks and Chromium from a clean CI checkout](docs/acceptance.md#commands) | READY | P1 | S | 0005 | B |
@@ -100,7 +100,7 @@ With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) coul
 
 The [README](README.md) provides the Rust entry point and case walkthrough. Setup and test guidance are in [UI demo](docs/ui-demo.md#tests).
 
-**Next · ISSUE-0018.** Implement [event search and change tracking](docs/sky-map-and-replay.md#one-view-at-a-time).
+**Next · ISSUE-0021.** Check [offline CI](docs/acceptance.md#commands).
 
 On 2026-12-19 the Rust preview gained local ZTF image trios and the shared UI with rewind and focus corrections. See [UI demo](docs/ui-demo.md) for checks and limits.
 
@@ -119,15 +119,16 @@ On 2026-12-19, all five units of ISSUE-0001 passed independent review and the pr
 
 **Delivery B · [Map and replay](docs/sky-map-and-replay.md#using-the-frozen-demo).**
 
-- [0007](docs/issues/ISSUE-0007/kontext.md#stand) synchronizes the SVG overview, event list and case with the Rust snapshot.
-- [0008](docs/issues/ISSUE-0008/kontext.md#stand) adds the local field, independent comparison circles and angular scales.
-- [0009](docs/issues/ISSUE-0009/kontext.md#stand) separates observation and knowledge time, handles skipped intervals and restores views on Back.
+- [0007](docs/issues/ISSUE-0007/kontext.md#stand) synchronizes the Rust snapshot, map and list.
+- [0008](docs/issues/ISSUE-0008/kontext.md#stand) adds local fields, circles and angular scales.
+- [0009](docs/issues/ISSUE-0009/kontext.md#stand) separates clocks and restores views on Back.
 - [0010](docs/issues/ISSUE-0010/kontext.md#stand) publishes verified SQLite revisions and resumes interrupted work.
-- [0011](docs/issues/ISSUE-0011/kontext.md#stand) opens local Circulars with source passages and pinned revisions.
+- [0011](docs/issues/ISSUE-0011/kontext.md#stand) opens pinned Circulars and passages.
 - [0016](docs/issues/ISSUE-0016/kontext.md#stand) reconciles versions and positions.
 - [0013](docs/issues/ISSUE-0013/kontext.md#stand) adds explicit Fink refresh and exact ZTF histories.
 - [0017](docs/issues/ISSUE-0017/kontext.md#stand) tracks alternatives, withdrawals and event history.
-- [0012](docs/issues/ISSUE-0012/kontext.md#stand) imports GCN numbers and bounded archive windows.
+- [0012](docs/issues/ISSUE-0012/kontext.md#stand) imports GCN numbers and archive windows.
+- [0018](docs/issues/ISSUE-0018/kontext.md#stand) adds event filters and local visit changes.
 
 ### Implementation prompt
 

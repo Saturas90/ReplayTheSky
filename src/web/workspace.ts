@@ -1,9 +1,19 @@
 import './workspace.css'
 import './workspace-assessment.css'
-import { el, link, utc, fold, coordinates, decimal, request, routeTo } from './workspace-dom'
+import { el, link, utc, fold, coordinates, decimal, request, routeTo, options } from './workspace-dom'
 import { lookup, lookupKey, readLookup, type Saved, type Target } from './workspace-fink'
 import { gcnPanel, type Gcn, type GcnCommand } from './workspace-gcn'
-import { casesAt, caseRoute, savedCaseLink, type Assessment } from './workspace-assessment'
+import { clock, readDisplay, type Display } from './workspace-filter'
+import type { EventResults } from './workspace-events'
+import {
+  casesAt,
+  caseRoute,
+  pinInfo,
+  remember,
+  reviewBase,
+  savedCaseLink,
+  type Assessment,
+} from './workspace-assessment'
 
 export type Span = { field: string; role: string; start: number; end: number; text: string }
 type Position = {
@@ -92,7 +102,8 @@ const change = {
   withdrawn: 'Support withdrawn',
   superseded: 'Comparison superseded',
 }
-export type Received = {
+export type Received = EventResults & {
+  display: Display
   revision: string
   finkMode: Target['mode']
   assessment: Assessment
@@ -195,7 +206,7 @@ function reading(
   claim: Reading,
   work: Work | undefined,
   analysis: Received['reconciliation'],
-  saved?: Saved,
+  hasLookup: boolean,
 ) {
   const section = el('section', '', 'claim')
   const heading = el('h3', labels.get(claim.kind) ?? claim.kind)
@@ -207,7 +218,7 @@ function reading(
     const active = analysis.versions[work.origin.report] === 'current'
     const state = work.deferred
       ? 'Deferred · ' + work.deferred
-      : saved
+      : hasLookup
         ? 'See the saved Fink lookup'
         : (active ? 'Pending' : 'Pending at receipt') + ' · No request sent'
     section.append(
@@ -370,7 +381,11 @@ function evidence(snapshot: Received, index: number, anchor?: string, saved?: Sa
       .filter((c) => ['proposed', 'measurement', 'upper-limit'].includes(c.kind))
       .map((c) => c.target),
   )
-  if (status === 'current' && (cones.length || named.size)) {
+  if (snapshot.lookup) {
+    const pin = pinInfo(snapshot)
+    remember(pin)
+    view.append(pin)
+  } else if (!snapshot.display.query.has('at') && status === 'current' && (cones.length || named.size)) {
     const target = { revision: snapshot.revision, report: report.sha256, mode: snapshot.finkMode }
     view.append(
       lookup(
@@ -384,7 +399,7 @@ function evidence(snapshot: Received, index: number, anchor?: string, saved?: Sa
     )
   } else if (saved) throw Error()
   for (const [i, claim] of report.claims.entries()) {
-    const item = reading(claim, work.get(i), analysis, saved)
+    const item = reading(claim, work.get(i), analysis, Boolean(saved) || snapshot.lookupReport === index)
     if (anchor === String(i)) item.id = 'passage'
     if (['event', 'instrument', 'reference'].includes(claim.kind)) names.push(item)
     else claims.append(item)
@@ -622,10 +637,10 @@ function relatedPositions(snapshot: Received, event: Assessment['events'][number
 
 type CaseLink = {
   revision?: string
-  pin?: string
   eventId?: string
   decision?: string
   observation?: string
+  point?: string
 }
 
 function render(
@@ -634,7 +649,7 @@ function render(
   previous: string,
   anchor?: string,
   saved?: Saved,
-  { eventId, decision, observation }: CaseLink = {},
+  { eventId, decision, observation, point }: CaseLink = {},
 ) {
   const { revision, cases } = snapshot
   if (!cases) {
@@ -665,6 +680,14 @@ function render(
     history.replaceState(null, '', route)
     error.textContent = 'Event unavailable in this view.'
   }
+  if (event && point) {
+    const row = snapshot.eventIndex.rows.find((row) => snapshot.assessment.events[row.event] === event)
+    if (!row?.positions[Number(point)]) {
+      history.replaceState(history.state, '', location.hash.replace('&point=' + point, ''))
+      error.textContent = 'Position unavailable for this event.'
+      point = undefined
+    }
+  }
   const choice = snapshot.assessment.decisions[Number(decision)]
   if (
     decision &&
@@ -672,17 +695,21 @@ function render(
     (choice?.caseId !== event.id ||
       (observation && Number(observation) >= choice.observations.length + choice.uncompared.length))
   ) {
-    history.replaceState(null, '', route + '&event=' + event.id)
+    history.replaceState(null, '', route + '&event=' + event.id + (point ? '&point=' + point : ''))
     error.textContent = 'Decision unavailable for this event.'
     decision = undefined
     observation = undefined
   }
   const bar = el('div', '', 'bar')
-  if (report || event) bar.append(link('← Events', route))
+  if (report || event) {
+    const back = link('← Events', route)
+    if (event) back.id = 'close-event'
+    bar.append(back)
+  }
   bar.append(
-    el('span', 'Revision ' + revision.slice(0, 8), 'revision'),
-    el('span', 'Received by ' + utc(cases.cutoff)),
-    link('Latest events', '/'),
+    el('span', (snapshot.display.latest ? 'Latest ' : 'Pinned ') + revision.slice(0, 8), 'revision'),
+    clock(snapshot, event?.id, saved?.data.receivedAt),
+    snapshot.display.latest ? link('Pin view', route) : link('Latest events', '/'),
   )
   view.append(bar)
   if (currentTriggerDiscrepancies.length) {
@@ -701,12 +728,16 @@ function render(
   }
   if (!event) view.append(el('h1', 'Events'))
   if (event && decision) active = location.hash
+  const current = generation
   view.append(
     casesAt(snapshot, {
       event,
       decision,
       previous,
       observation: Number(observation ?? 0),
+      point: Number(point ?? 0),
+      signal: currentView!.signal,
+      acknowledge: () => void acknowledge(snapshot, current),
       positions: event && !decision ? relatedPositions(snapshot, event) : undefined,
     }),
   )
@@ -830,7 +861,45 @@ async function requestGcn(command: GcnCommand) {
   }
 }
 
-async function load(message = '') {
+async function acknowledge(snapshot: Received, current: number) {
+  if (!token || writing || !snapshot.display.latest || !snapshot.visit || current !== generation) return
+  const fragment = location.hash
+  const revision = snapshot.revision
+  const here = () => current === generation && location.hash === fragment
+  writing = true
+  enableImport()
+  error.textContent = ''
+  status.textContent = 'Recording this visit…'
+  try {
+    const result = await fetch('/api/events/acknowledge', {
+      ...request,
+      method: 'POST',
+      headers: { 'X-Import-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ revision }),
+      signal: AbortSignal.timeout(30000),
+    })
+    if (!here()) return
+    if (result.status === 409) {
+      error.textContent = 'The publication changed or another write is active.'
+      error.append(link('Open latest events', '/'))
+      window.scrollTo(0, 0)
+      return
+    }
+    if (!result.ok || (await result.json()).revision !== revision) throw Error()
+    if (here()) await load('Visit recorded for revision ' + revision.slice(0, 8) + '.')
+  } catch {
+    if (here()) {
+      error.textContent = 'Visit could not be confirmed. Reload to check the latest events.'
+      window.scrollTo(0, 0)
+    }
+  } finally {
+    if (here()) status.textContent = ''
+    writing = false
+    enableImport()
+  }
+}
+
+async function load(message = '', warning = '') {
   const current = ++generation
   currentView?.abort()
   const controller = new AbortController()
@@ -867,18 +936,26 @@ async function load(message = '') {
     return
   }
   let unavailable = Boolean(fragment)
+  const { route, query, pin, hideMap } = readDisplay(fragment)
+  const review = /^#revision=latest&review=([0-9a-f]{32})$/.exec(route)?.[1]
   const parsed =
     /^#revision=([0-9a-f]{32})&report=([0-9a-f]{64})(?:&source=(discussion|withdrawal|[0-9]{1,3})|&fink=(latest|[0-9a-f]{32})(?:&(d|row)=(\d{1,5})&candid=(\d{1,128}))?)?$/.exec(
-      fragment,
+      route,
     )
   const selection =
-    /^#revision=(?<revision>[0-9a-f]{32}|latest)(?:&lookup=(?<pin>[0-9a-f]{32}\/[0-9a-f]{64}\/[0-9a-f]{32}\/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z))?(?:&event=(?<eventId>[0-9a-f]{64})(?:&decision=(?<decision>0|[1-9]\d{0,3})(?:&observation=(?<observation>0|[1-9]\d{0,4}))?)?)?$/.exec(
-      fragment,
+    /^#revision=(?<revision>[0-9a-f]{32}|latest)(?:&event=(?<eventId>[0-9a-f]{64})(?:&point=(?<point>[1-9]\d{0,4}))?(?:&decision=(?<decision>0|[1-9]\d{0,3})(?:&observation=(?<observation>0|[1-9]\d{0,4}))?)?)?$/.exec(
+      route,
     )?.groups
-  const revision = parsed?.[1] ?? selection?.revision
-  const pin = selection?.pin
+  const revision = review ? 'latest' : (parsed?.[1] ?? selection?.revision)
   try {
-    if ((fragment && !revision) || (revision === 'latest' && selection?.decision)) {
+    const at = query.get('at')
+    const latest = !revision || revision === 'latest'
+    if (
+      (fragment && !revision) ||
+      (latest && (selection?.decision || selection?.point)) ||
+      (pin && (review || parsed?.[4])) ||
+      (at && (latest || parsed?.[4] || pin))
+    ) {
       history.replaceState(null, '', '/')
       throw Error()
     }
@@ -887,11 +964,16 @@ async function load(message = '') {
       : revision && revision !== 'latest'
         ? '/' + revision
         : ''
-    const result = await fetch('/api/events' + path, {
-      ...request,
-      signal: controller.signal,
-    })
-    if (current !== generation) return
+    const parameters = new URLSearchParams(query)
+    if (review) parameters.set('review', review)
+    const result = await fetch(
+      '/api/events' + path + (parameters.size ? '?' + parameters.toString() : ''),
+      {
+        ...request,
+        signal: controller.signal,
+      },
+    )
+    if (current !== generation || location.hash !== fragment) return
     if (result.status === 404) {
       unavailable = true
       token = result.headers.get('x-import-token') ?? ''
@@ -899,8 +981,9 @@ async function load(message = '') {
     }
     if (!result.ok) throw Error()
     const snapshot: Snapshot = await result.json()
-    if (current !== generation) return
+    if (current !== generation || location.hash !== fragment) return
     if (revision && revision !== 'latest' && snapshot.revision !== revision) throw Error()
+    if (review && snapshot.revision !== review) throw Error()
     if (snapshot.revision !== null && !/^[0-9a-f]{32}$/.test(snapshot.revision)) throw Error()
     if (snapshot.cases) {
       if (
@@ -909,8 +992,37 @@ async function load(message = '') {
           : pin
       )
         throw Error()
-      if (!revision || revision === 'latest')
-        history.replaceState(null, '', caseRoute(snapshot, selection?.eventId))
+      if ((!latest || pin) && snapshot.visit) throw Error()
+      const exact = (stamp: string) => stamp.replace(/(\.\d*?)0+Z$/, '$1Z').replace('.Z', 'Z')
+      if (at && exact(at) !== exact(snapshot.cases.cutoff)) throw Error()
+      const reviewing = latest && !pin && !selection?.eventId && (!review || !!snapshot.visit)
+      snapshot.display = { query, pin, hideMap, latest: reviewing }
+      if (latest) {
+        const canonical = reviewing
+          ? reviewBase(snapshot) + options(snapshot.display)
+          : caseRoute(snapshot, selection?.eventId)
+        if (canonical !== fragment) {
+          const back = history.state
+          history.replaceState(
+            back?.caseRoute === fragment ? { ...back, caseRoute: canonical } : back,
+            '',
+            canonical,
+          )
+        }
+      }
+      // Resolve identity before displaying a single search field. Re-read
+      // the same prefix without the rejected link's names and filters.
+      const missingEvent =
+        selection?.eventId && !snapshot.assessment.events.some((e) => e.id === selection.eventId)
+      const missingReport = parsed && !snapshot.cases.reports.some((r) => r.sha256 === parsed[2])
+      if ((missingEvent || missingReport) && (query.size > (at ? 1 : 0) || parsed?.[4])) {
+        snapshot.display.query = new URLSearchParams(at ? { at } : {})
+        history.replaceState(null, '', caseRoute(snapshot))
+        return load(
+          '',
+          missingEvent ? 'Event unavailable in this view.' : 'Report unavailable in this revision.',
+        )
+      }
     } else if (fragment) {
       history.replaceState(null, '', '/')
       throw Error()
@@ -938,11 +1050,13 @@ async function load(message = '') {
       if (current !== generation) return
     }
     render(snapshot, parsed?.[2] ?? '', previous, parsed?.[3], saved, selection)
+    if (warning) error.textContent = warning
     token = result.headers.get('x-import-token') ?? ''
     enableImport()
     status.textContent = message
     const focus =
-      view.querySelector<HTMLElement>('#return, #passage') ??
+      view.querySelector<HTMLElement>('#return') ??
+      view.querySelector<HTMLElement>('#passage') ??
       view.querySelector<HTMLElement>('#decision') ??
       (saved && view.querySelector<HTMLElement>('#lookup')) ??
       view.querySelector('h1')!
@@ -1087,6 +1201,11 @@ window.addEventListener('popstate', () => {
   if (root) savedCaseLink(root)?.focus()
 })
 window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') view.querySelector<HTMLAnchorElement>('#close-decision')?.click()
+  if (event.key !== 'Escape') return
+  const decision = view.querySelector<HTMLAnchorElement>('#close-decision')
+  if (decision) decision.click()
+  else if (history.state?.fromList && history.state.fromList < history.length)
+    history.go(-history.state.fromList)
+  else view.querySelector<HTMLAnchorElement>('#close-event')?.click()
 })
 void load()

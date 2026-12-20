@@ -21,12 +21,14 @@
       </div>
       <nav aria-label="Workspace">
         <button data-act="map" aria-current="page">Sky Map</button
-        ><button data-act="events">Events</button><button data-act="saved">Saved</button>
+        ><button data-act="events">Events<span id="filterCount" aria-hidden="true" hidden></span></button
+        ><button data-act="saved">Saved</button>
       </nav>
       <div id="searchBox">
         <span id="glass"></span
         ><input
           id="search"
+          maxlength="128"
           type="search"
           aria-label="Find an event"
           role="combobox"
@@ -51,6 +53,7 @@
       <section id="map" aria-label="Sky map" tabindex="0">
         <canvas aria-hidden="true" id="sky"></canvas>
         <div id="points"></div>
+        <button id="noMatches" data-act="events" hidden>No matching events · Edit filters</button>
         <div id="tools"></div>
         <div class="menu" id="layers" hidden></div>
         <div id="mapKey">
@@ -90,8 +93,8 @@
             near the poles.
           </p>
         </section>
-        <div id="catalog" hidden></div>
       </section>
+      <div id="catalog" hidden></div>
       <aside aria-label="Event details" id="details" hidden></aside>
     </main>
     <footer aria-label="Replay">
@@ -101,7 +104,7 @@
           <button id="dateBtn" data-act="time" title="Go to time">
             <span id="date"></span><strong id="clock"></strong>
           </button>
-          <span id="delivery" hidden>Synthetic delivery</span>
+          <span id="delivery">Synthetic delivery</span>
           <button id="demo" data-act="about"><i></i>Rust replay</button>
         </div>
       </div>

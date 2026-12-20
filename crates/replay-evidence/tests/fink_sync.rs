@@ -9,6 +9,7 @@ use replay_evidence::app::{
 use replay_evidence::core::assessment::{ConflictPassage, State::*};
 use replay_evidence::core::{
     UtcTime,
+    events::EventFilter,
     lookup::{Lookup, PageState, Synthetic},
 };
 use rusqlite::Connection;
@@ -1070,6 +1071,22 @@ fn pinned_rows_reassess_a_shifted_position_without_claiming_another_search() -> 
         assert_eq!(original.decisions[0].state, Proposed);
         assert!(original.decisions[0].support.is_empty());
         assert_eq!(original.decisions[0].observations[0].candid, FIRST);
+        let query: EventFilter = serde_json::from_value(json!({
+            "name":"ZTFtest", "instrument":"ZTF", "status":"proposed"
+        }))?;
+        store.acknowledge_events(&revision)?;
+        let selected = store.events_at(&revision, at("08:00:00"), pin, &query)?;
+        assert_eq!(selected.event_index.visible, [0]);
+        assert_eq!(selected.event_index.mapped, 0);
+        assert_eq!(selected.assessed.assessment, original);
+        assert!(serde_json::to_value(selected)?.get("visit").is_none());
+        let reports = store.latest_events(&query)?.unwrap();
+        assert!(reports.event_index.visible.is_empty());
+        assert!(reports.visit.unwrap().changes.is_empty());
+        assert!(matches!(
+            store.events_at(&revision, at("07:59:59"), pin, &query),
+            Err(StoreError::UnknownRevision)
+        ));
         let mut last = String::new();
         for (t, version, ra) in [("09:00:00", 2, "155"), ("10:00:00", 3, "149.9287")] {
             let body = format!("{} {trigger}", POSITION.replace("149.9287", ra));

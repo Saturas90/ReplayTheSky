@@ -121,15 +121,18 @@ export class Timeline {
       if (document.hidden) this.pause()
     })
   }
+  private clearRuler() {
+    this.drag = undefined
+    this.tickKey = this.markKey = ''
+    get('ticks').replaceChildren()
+    get('milestones').replaceChildren()
+  }
   clear() {
     this.pause()
     this.lockAxis(false)
-    this.drag = undefined
+    this.clearRuler()
     this.span = 0
-    this.tickKey = this.markKey = ''
     this.marks = []
-    get('ticks').replaceChildren()
-    get('milestones').replaceChildren()
     this.track.style.removeProperty('--cursor')
     for (const key of ['min', 'max', 'now', 'text']) this.track.removeAttribute('aria-value' + key)
     this.track.inert = true
@@ -237,9 +240,11 @@ export class Timeline {
   }
   private ticks() {
     const w = this.track.clientWidth
-    if (!w || !this.span) return
+    // A compact layout can collapse the ruler across several snapshots.
+    // Discard both render caches even if the original width will return.
+    if (!w || !this.span) return this.clearRuler()
     const key = [w, this.left, this.span].join(',')
-    if (this.tickKey === key) return
+    if (this.tickKey === key) return this.milestones(w)
     this.tickKey = key
     const interval =
       ([1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 480, 720, 1440, 2880].find(
@@ -253,12 +258,10 @@ export class Timeline {
       html += `<span class="tick ${major ? 'major' : ''}" style="left:${100 * f}%">${major ? `<span style="left:${clamp(f * w, 25, w - 25) - f * w}px">${date(t, false)}<br>${clock(t)}</span>` : ''}</span>`
     }
     get('ticks').innerHTML = html
-    this.milestones()
+    this.milestones(w)
   }
   private marks: Snapshot['milestones'] = []
-  private milestones() {
-    const w = this.track.clientWidth
-    if (!w) return
+  private milestones(w: number) {
     const key = JSON.stringify([this.tickKey, this.marks])
     if (key === this.markKey) return
     this.markKey = key
@@ -282,6 +285,8 @@ export class Timeline {
       )
     }
     get('milestones').innerHTML = labels.join('')
+    if (this.changingAxis)
+      for (const button of get('milestones').querySelectorAll('button')) button.disabled = true
   }
   private paint() {
     const f = fraction(this.latest, this.left, this.span)
@@ -299,10 +304,10 @@ export class Timeline {
     this.pending = undefined
     const rewound = displayedTime(s) < this.latest
     this.requested = this.latest = displayedTime(s)
+    if (rewound) this.span = this.initialSpan
     this.follow(this.latest, rewound)
     this.marks = s.milestones
     this.ticks()
-    this.milestones()
     this.paint()
   }
   private playButton(playing: boolean) {

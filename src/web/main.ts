@@ -1,6 +1,17 @@
 import './style.css'
 import type { Snapshot } from '../core/view'
 import { Atlas } from './atlas'
+import {
+  allEvents,
+  bindFilters,
+  filterCount,
+  filterForm,
+  listing,
+  matches,
+  readFilters,
+  saveFilters,
+  type Filters,
+} from './catalog'
 import { locationId, type Target } from './overview'
 import { SkyMap } from './map'
 import { Timeline, displayedTime, interval, type Move } from './timeline'
@@ -49,6 +60,11 @@ const atlas = new Atlas(
 let locator = ''
 let navigating = false
 let savedFrame = 0
+// A camera belongs to both cursors. Editing just the cutoff on an otherwise
+// valid link cannot carry a later target or zoom into the new view.
+function viewportAt() {
+  return state.observed === undefined ? String(state.at) : `${state.at}.${state.observed}`
+}
 function saveView(push = false, focus = focusToken()) {
   if (!state || navigating) return
   const p = linkFor(state)
@@ -66,10 +82,12 @@ function saveView(push = false, focus = focusToken()) {
   if (modal.open && image !== undefined) p.set('image', image)
   if (expanded) p.set('expanded', '1')
   if (!open) p.set('closed', '1')
-  if (search.value && entries().length) p.set('q', search.value)
+  saveFilters(p, filters, state.events)
   if (atlas.active) atlas.save(p)
   sky.save(p)
   timeline.save(p)
+  if (p.has('fov') || p.has('span') || (atlas.active && (p.get('z') !== '1' || p.get('x') !== '360')))
+    p.set('viewportAt', viewportAt())
   if (modal.open && !['image', 'evidence'].includes(modal.dataset.kind ?? ''))
     focus = focusToken(lastFocus)
   const url = '#sky?' + p
@@ -78,7 +96,8 @@ function saveView(push = false, focus = focusToken()) {
     searching: !results.hidden,
     returnTo: modal.open ? focusToken(lastFocus) : undefined,
   }
-  if (push && url !== location.hash) history.pushState(entry, '', url)
+  if (push && (url !== location.hash || (history.state?.searching && results.hidden)))
+    history.pushState(entry, '', url)
   else history.replaceState(entry, '', url)
 }
 function leaveAtlas(keepPosition = false) {
@@ -88,7 +107,7 @@ function leaveAtlas(keepPosition = false) {
 function showAtlas() {
   timeline.pause()
   if (!current()) {
-    selected = state.events[0]?.name ?? ''
+    selected = entries()[0]?.name ?? ''
     simulated = ''
   }
   atlas.active = true
@@ -107,6 +126,8 @@ let tab = 'map',
 let lastFocus: HTMLElement | null = null,
   previousDetails = ''
 let activeResult = -1
+let filters = allEvents
+let fromSaved = false
 let generation = 0,
   controller: AbortController | undefined
 let failedMove: Move | undefined
@@ -164,7 +185,8 @@ function navigate() {
   clearDialog()
   closeMenus()
   hideResults()
-  search.value = ''
+  setFilters(allEvents)
+  fromSaved = false
   selected = simulated = candid = ''
   expanded = false
   open = true
@@ -207,7 +229,8 @@ function chooseDataset(opening: Snapshot) {
 
 function restoreLink(link: URLSearchParams) {
   const name = link.get('event')
-  selected = name ?? (link.has('sample') || link.has('tab') ? '' : (state.events[0]?.name ?? ''))
+  const requested = readFilters(link, state)
+  selected = name ?? ''
   simulated = link.get('sample') ?? ''
   atlas.active = link.get('view') !== 'map'
   const event = current()
@@ -219,23 +242,33 @@ function restoreLink(link: URLSearchParams) {
   }
   const position = link.get('position')
   const point = link.get('candid')
+  const target = link.get('tab')
+  if (target === 'events' || target === 'saved') switchTab(target)
   // Parameters from a later position or detection cannot supply a camera,
   // comparison, search term, dialog or focus to this earlier view.
   if (
+    !requested ||
+    (link.has('viewportAt') && link.get('viewportAt') !== viewportAt()) ||
+    (link.has('image') && !event?.detections.length) ||
+    link.getAll('compare').some((id) => !event?.fieldLayers.some((p) => p.fieldId === id)) ||
+    link
+      .getAll('instrument')
+      .some((id) => !state.events.some((e) => e.directions.some((p) => p.instrument === id))) ||
     (position && !event?.directions.some((p) => locationId(p) === position)) ||
     (point && !event?.detections.some((d) => d.candid === point)) ||
     Number(link.get('at')) !== state.at ||
     (state.observed !== undefined && Number(link.get('observed')) !== state.observed)
   )
     return false
+  setFilters(requested)
+  if ((event && !matches(event, filters)) || (simulated && filterCount(filters))) {
+    selected = simulated = ''
+    return false
+  }
   locator = position ?? ''
   candid = point ?? ''
   open = !link.has('closed')
   expanded = link.has('expanded')
-  search.value = link.get('q') ?? ''
-  if (!entries().length) search.value = ''
-  const target = link.get('tab')
-  if (target === 'events' || target === 'saved') switchTab(target)
   if (atlas.active) atlas.restore(link)
   return true
 }
@@ -296,16 +329,19 @@ async function load(move: Move = {}, link?: URLSearchParams) {
     const axisChanged = (previous?.observed === undefined) !== (data.observed === undefined)
     if (restoring || axisChanged) {
       timeline.reset(data)
-      get('delivery').hidden = data.source !== 'rust-pilot' && data.source !== 'rust-two-epochs'
-      get('layers').querySelector<HTMLInputElement>('[value="Sample markers"]')!.parentElement!.hidden =
-        !data.markers.length
     }
+    const rewound =
+      !restoring && (data.at < previous.at || displayedTime(data) < displayedTime(previous))
     if (
-      !restoring &&
-      (data.at < previous.at || (data.observed ?? data.at) < (previous.observed ?? previous.at))
+      rewound ||
+      (!restoring &&
+        (filters.miss ||
+          (filters.q && !previous.events.some((e) => matches(e, { ...allEvents, q: filters.q })))))
     ) {
-      search.value = ''
+      setFilters(rewound ? allEvents : { ...filters, q: '', miss: false })
       hideResults()
+    }
+    if (rewound) {
       aside.scrollTop = 0
       if (atlas.active) {
         atlas.active = false
@@ -313,13 +349,21 @@ async function load(move: Move = {}, link?: URLSearchParams) {
       }
     }
     state = data
+    // A status can disappear on a forward step too, for example when a
+    // proposed detection gains support. Never retain a synthetic option.
+    if (
+      !restoring &&
+      filters.status &&
+      !state.events.some((e) => matches(e, { ...allEvents, status: filters.status }))
+    )
+      setFilters({ ...filters, status: '' })
     get('announcer').textContent = state.milestones.at(-1)?.label ?? 'No changes at this time'
     get('elapsed').textContent = move.skip
       ? '+' + interval(displayedTime(data) - displayedTime(previous))
       : ''
     const valid = link && restoreLink(link)
-    if (!link && !current() && !sample()) {
-      selected = state.events[0]?.name ?? ''
+    if (!link && !entries().some((event) => event.name === selected) && !sample()) {
+      selected = entries()[0]?.name ?? ''
       simulated = ''
       expanded = false
     }
@@ -341,9 +385,9 @@ async function load(move: Move = {}, link?: URLSearchParams) {
           if (image && /^[012]$/.test(image) && selection().obs) openImage(Number(image))
           else if (link.has('evidence')) openEvidence()
         }
-        if (history.state?.searching || (small.matches && search.value)) {
+        if (history.state?.searching) {
           get('searchBox').classList.add('show')
-          if (history.state?.searching) showResults()
+          showResults()
         }
         focusControl(history.state?.focus)
       } else if (link && tab === 'events') {
@@ -402,8 +446,13 @@ function render(select = false) {
       .querySelector('[data-act="bookmark"]')
       ?.setAttribute('aria-pressed', String(saved.includes(selected)))
   }
-  sky.update(state, e, m, obs, select)
-  atlas.update(state, e, locator, select)
+  const count = filterCount(filters)
+  const display = count ? { ...state, events: entries(), markers: [] } : state
+  get('noMatches').hidden = !count || !!display.events.length || tab !== 'map'
+  get('layers').querySelector<HTMLInputElement>('[value="Sample markers"]')!.parentElement!.hidden =
+    !display.markers.length
+  sky.update(display, e, m, obs, select)
+  atlas.update(state, e, locator, select, display.events)
   renderCatalog()
   if (!results.hidden) showResults()
 }
@@ -425,33 +474,28 @@ function setTab(name: string) {
   render()
 }
 function entries(onlySaved = false) {
-  const text = search.value.toLowerCase().trim()
-  return state.events.filter(
-    (e) =>
-      (!onlySaved || saved.includes(e.name)) &&
-      [
-        e.name,
-        ...e.detections.map((d) => d.objectId),
-        ...e.reports.map((r) => r.mention?.objectId || ''),
-      ].some((s) => s.toLowerCase().includes(text)),
-  )
+  return state.events.filter((e) => (!onlySaved || saved.includes(e.name)) && matches(e, filters))
 }
-function listing(onlySaved = false, autocomplete = false) {
-  const list = entries(onlySaved)
-  if (!list.length)
-    return `<p class="empty">${onlySaved && !search.value ? 'No saved events at this time. Use the bookmark in Event details to save a case.' : 'No matching events at this time.'}</p>`
-  return list
-    .map((e, i) => {
-      const aliases = new Set(
-        [...e.detections.map((d) => d.objectId), ...e.reports.map((r) => r.mention?.objectId)].filter(
-          Boolean,
-        ),
-      )
-      return `<button data-event="${esc(e.name)}" ${!autocomplete && selected === e.name ? 'aria-current="true"' : ''} ${autocomplete ? `id="result-${i}" role="option" aria-selected="${activeResult === i}"` : ''}>
-  <b>${esc(e.name)}</b> ${esc([...aliases].join(', '))}
-  <small>${esc(e.mission)} · ${esc(e.type)}${e.position ? '' : ' · ' + esc(e.unmappedReason ?? (e.directions.length ? 'Positions without a preferred circle' : 'No position'))}</small></button>`
-    })
-    .join('')
+function setFilters(next: Filters) {
+  filters = next
+  if (search.value.trim() !== next.q || !next.q) search.value = next.q
+  search.placeholder = next.miss ? 'No matching name' : 'Find an event'
+  const count = filterCount(next)
+  if (!count) get('noMatches').hidden = true
+  const indicator = get('filterCount')
+  indicator.hidden = !count
+  indicator.textContent = count ? String(count) : ''
+  indicator.title = count ? `${count} active event ${count === 1 ? 'filter' : 'filters'}` : ''
+  indicator.parentElement!.setAttribute('aria-description', indicator.title)
+}
+function applyFilters(next: Filters, deliberate = true) {
+  if (deliberate) saveView()
+  setFilters(next)
+  activeResult = -1
+  if (filterCount(next)) simulated = ''
+  if (selected && !entries().some((e) => e.name === selected)) selected = locator = candid = ''
+  render()
+  saveView(deliberate)
 }
 function renderCatalog() {
   const el = get('catalog')
@@ -459,10 +503,27 @@ function renderCatalog() {
     el.replaceChildren()
     return
   }
-  const html = `<h2>${tab === 'events' ? 'Events' : 'Saved'}</h2><p>${date(state.at)} · ${clock(state.at)} UTC · ${entries(tab === 'saved').length} events</p>${listing(tab === 'saved')}
- <button class="link" data-act="search">Find an event</button>`
-  if (el.innerHTML !== html) el.innerHTML = html
+  const onlySaved = tab === 'saved'
+  const list = entries(onlySaved)
+  const total = onlySaved
+    ? state.events.filter((e) => saved.includes(e.name)).length
+    : state.events.length
+  const mapped = list.filter((e) => e.directions.length).length
+  const empty = filters.miss
+    ? 'No matching events at this time. The name was not saved. Enter a new name or clear the filters.'
+    : onlySaved && !total
+      ? 'No saved events at this time. Use the bookmark in Event details to save a case.'
+      : 'No matching events at this time.'
+  const focus = el.contains(document.activeElement) ? focusToken() : undefined
+  el.innerHTML = `<div class="catalogBody"><div class="catalogHead"><h2>${onlySaved ? 'Saved' : 'Events'}</h2>
+    <span>Received by ${date(state.at)} · ${clock(state.at)} UTC</span></div>
+    <section aria-label="Event results"><p role="status">${list.length} of ${total} shown · ${mapped} mapped · ${list.length - mapped} unmapped</p>
+    ${list.length ? listing(list, selected) : `<p class="empty">${empty}</p>`}</section>
+    ${filterForm(state, filters)}</div>`
+  bindFilters(applyFilters)
+  focusControl(focus)
 }
+get('catalog').addEventListener('focusin', () => timeline.pause())
 function hideResults() {
   results.hidden = true
   results.replaceChildren()
@@ -475,12 +536,22 @@ function showResults() {
   if (!state) return
   results.hidden = false
   search.setAttribute('aria-expanded', 'true')
-  results.innerHTML = listing(false, true)
+  const list = entries(tab === 'saved')
+  if (activeResult >= list.length) activeResult = -1
+  results.innerHTML = listing(list, selected, activeResult) || '<p>No matching events at this time.</p>'
   if (activeResult >= 0) search.setAttribute('aria-activedescendant', 'result-' + activeResult)
   else search.removeAttribute('aria-activedescendant')
 }
+get('searchBox').addEventListener('focusout', (e) => {
+  const next = e.relatedTarget
+  if (results.hidden || !(next instanceof Element) || get('searchBox').contains(next)) return
+  // On narrow screens the open search sits above the other header controls.
+  hideResults()
+  saveView(false, focusToken(next))
+})
 function choose(name: string, isSample = false, position = '') {
   if (modal.open) clearDialog()
+  fromSaved = tab === 'saved'
   locator = position
   timeline.pause()
   selected = isSample ? '' : name
@@ -488,36 +559,49 @@ function choose(name: string, isSample = false, position = '') {
   candid = ''
   open = true
   expanded = false
-  search.value = ''
   search.blur()
   hideResults()
   setTab('map')
   render(true)
   focusMarker()
   const event = current()
-  if (atlas.active && event && !event.position && !position && event.directions.length > 1)
+  if (event && !event.position && !position && event.directions.length > 1)
     pickPosition(event.directions.map((position) => ({ event, position })))
 }
-function focusMarker() {
-  if (atlas.active) {
+function focusMarker(fallback: 'row' | 'map' = 'row') {
+  const canFocusMap = !selected || fallback === 'map'
+  if (
+    atlas.active &&
+    get('atlasPlot').getClientRects().length &&
+    (canFocusMap || get('atlasSymbols').querySelector('[aria-pressed=true]'))
+  ) {
     atlas.focus()
     return
   }
   const el = document.querySelector<HTMLElement>('.marker.active')
-  ;(el ?? get('map')).focus({ preventScroll: true })
+  if (el?.getClientRects().length) el.focus({ preventScroll: true })
+  else if (!aside.hidden)
+    aside.querySelector<HTMLElement>(small.matches ? '.summary' : '[data-act="bookmark"]')?.focus()
+  else if (canFocusMap && get('points').getClientRects().length)
+    get('map').focus({ preventScroll: true })
+  else {
+    // A missing chart, hidden layer or unlocated case has no focusable mark.
+    setTab(fromSaved && saved.includes(selected) ? 'saved' : 'events')
+    const row = get('catalog').querySelector<HTMLElement>('[aria-current=true]')
+    ;(row ?? document.querySelector<HTMLElement>('nav [aria-current]'))?.focus()
+  }
 }
 search.onfocus = () => {
   timeline.pause()
   showResults()
 }
 search.oninput = () => {
-  activeResult = -1
-  showResults()
-  renderCatalog()
-  saveView()
+  const raw = search.value
+  applyFilters({ ...filters, q: raw.trim(), miss: false }, false)
+  search.value = raw
 }
 search.onkeydown = (e) => {
-  const list = entries()
+  const list = entries(tab === 'saved')
   if (['ArrowDown', 'ArrowUp'].includes(e.key) && list.length) {
     e.preventDefault()
     activeResult = (activeResult + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length
@@ -746,6 +830,7 @@ document.addEventListener('click', (e) => {
     ['map', 'events', 'saved', 'atlas', 'returnSky', 'field', 'whole', 'evidence'].includes(d.act ?? '')
   if (deliberate) saveView(false, focusToken(el))
   if (d.act) actions[d.act]?.()
+  if (el?.id === 'noMatches') get('eventQuery').focus()
   if (d.event) choose(d.event, false, d.locator)
   if (d.sample) choose(d.sample, true)
   if (d.jump) {
@@ -786,10 +871,13 @@ document.addEventListener('keydown', (e) => {
   if (modal.open || !state || navigating) return
   if (e.key === 'Escape') {
     if (!results.hidden) {
+      // The search input otherwise clears its text after the popup has closed.
+      e.preventDefault()
       hideResults()
       search.blur()
-      if (tab === 'map') get('map').focus()
+      if (tab === 'map') focusMarker()
       else document.querySelector<HTMLElement>('nav [aria-current]')?.focus()
+      saveView()
       return
     }
     const menu = ['settings', 'layers', 'speeds'].find((k) => !get(k).hidden)
@@ -806,7 +894,7 @@ document.addEventListener('keydown', (e) => {
     }
     if (tab !== 'map') {
       setTab('map')
-      focusMarker()
+      focusMarker('map')
       saveView()
       return
     }

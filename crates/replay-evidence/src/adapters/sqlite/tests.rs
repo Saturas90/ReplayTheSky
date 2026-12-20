@@ -513,6 +513,204 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
     Ok(())
 }
 
+fn legacy_reports(dir: &Path) -> Result<SqliteStore<Circulars>> {
+    let blobs = dir.join("blobs");
+    fs::create_dir(&blobs)?;
+    Ok(SqliteStore {
+        db: schema::open(&dir.join("evidence.sqlite3"), &Circulars::PROFILE, 3)?,
+        dir: blobs,
+        pipeline: Circulars,
+    })
+}
+
+#[test]
+fn report_visit_upgrade_preserves_prior_publications_without_guessing_a_visit() -> TestResult {
+    enum Membership {
+        Intact,
+        Missing,
+        Extra,
+        ExtraAcrossRetry,
+    }
+    use Membership::*;
+    for membership in [Intact, Missing, Extra, ExtraAcrossRetry] {
+        with_scratch(|dir| {
+            let mut old = legacy_reports(dir)?;
+            let at: UtcTime = "2026-03-22T01:00:00Z".parse()?;
+            let later = at + std::time::Duration::from_nanos(1);
+            let source = br#"{"circularId":1,"format":"text/plain","subject":"EP260321a","body":"ZTFtest is a candidate."}"#;
+            let earlier_pin = old
+                .import_circular(later, source, None)?
+                .revision
+                .ok_or("missing earlier pin")?;
+            let retry = if matches!(membership, ExtraAcrossRetry) {
+                Some(
+                    old.import_circular(later, source, None)?
+                        .revision
+                        .ok_or("lost retry")?,
+                )
+            } else {
+                None
+            };
+            let backdated = old.import_circular(at, source, None)?;
+            let pin = backdated.revision.ok_or("missing pin")?;
+            let expected = old.published_run(&pin)?;
+            match membership {
+                Intact => {}
+                Missing => assert_eq!(
+                    old.db
+                        .execute("DELETE FROM members WHERE revision=?", [&earlier_pin])?,
+                    1
+                ),
+                Extra | ExtraAcrossRetry => assert_eq!(
+                    old.db.execute(
+                        "INSERT INTO members VALUES(?, ?)",
+                        params![earlier_pin, backdated.receipt]
+                    )?,
+                    1
+                ),
+            }
+            drop(old);
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            let first = store
+                .latest_events(&Default::default())?
+                .ok_or("lost publication")?;
+            assert_eq!(first.assessed.revision, pin);
+            assert_eq!(first.event_index.visible, [0]);
+            assert_eq!(first.assessed.assessment.events[0].opened_at, at);
+            let read = |time| store.events_at(&earlier_pin, time, None, &Default::default());
+            let before = if matches!(membership, Extra | ExtraAcrossRetry) {
+                assert!(matches!(read(at), Err(StoreError::Unavailable)));
+                read(at - std::time::Duration::from_nanos(1))?
+            } else {
+                read(at)?
+            };
+            assert!(before.event_index.rows.is_empty());
+            if matches!(membership, Intact) {
+                assert_eq!(read(later)?.assessed.assessment.events[0].opened_at, later);
+            } else {
+                assert!(matches!(read(later), Err(StoreError::Unavailable)));
+            }
+            if let Some(retry) = retry {
+                let intact = store.events_at(&retry, later, None, &Default::default())?;
+                assert_eq!(intact.assessed.assessment.events[0].opened_at, later);
+            }
+            assert!(first.visit.unwrap().previous_revision.is_none());
+            store.acknowledge_events(&pin)?;
+            assert_eq!(store.published_run(&pin)?, expected);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_retry_after_the_published_cutoff_cannot_invalidate_an_intervening_pin() -> TestResult {
+    with_scratch(|dir| {
+        let mut old = legacy_reports(dir)?;
+        let first: UtcTime = "2026-03-22T01:00:00Z".parse()?;
+        let repeated = first + std::time::Duration::from_secs(1);
+        let last = first + std::time::Duration::from_secs(2);
+        let source = br#"{"circularId":1}"#;
+        let original = old
+            .import_circular(first, source, None)?
+            .revision
+            .ok_or("lost first pin")?;
+        let intervening = old
+            .import_circular(last, br#"{"circularId":2}"#, None)?
+            .revision
+            .ok_or("lost intervening pin")?;
+        let retry = old.import_circular(repeated, source, None)?;
+        old.db.execute(
+            "INSERT INTO members VALUES(?, ?)",
+            params![original, retry.receipt],
+        )?;
+        drop(old);
+
+        let store = SqliteStore::open(dir, Circulars)?;
+        let count = |revision: &str, time| {
+            store
+                .events_at(revision, time, None, &Default::default())
+                .map(|view| view.assessed.view.cases.reports.len())
+        };
+        assert_eq!(count(&original, first), Ok(1));
+        assert_eq!(count(&intervening, repeated), Ok(1));
+        assert_eq!(count(&intervening, last), Ok(2));
+        assert_eq!(count(&original, repeated), Err(StoreError::Unavailable));
+        let latest = store
+            .latest_events(&Default::default())?
+            .ok_or("lost retry")?;
+        assert_eq!(Some(latest.assessed.revision), retry.revision);
+        Ok(())
+    })
+}
+
+#[test]
+fn upgrade_preserves_simultaneous_report_indices_across_retries_and_editions() -> TestResult {
+    with_scratch(|dir| {
+        let mut old = legacy_reports(dir)?;
+        let at: UtcTime = "2026-03-22T01:00:00.123Z".parse()?;
+        let one = br#"{"circularId":1,"version":1}"#.as_slice();
+        let two = br#"{"circularId":2,"version":1}"#.as_slice();
+        for (operation, request, bytes) in [
+            ("local", circulars::LOCAL_FILE, one),
+            ("first", "1", one),
+            ("second", "2", two),
+        ] {
+            old.capture(
+                operation,
+                &Delivery {
+                    received_at: at,
+                    request: Request::Circular(request.into()),
+                    bytes,
+                },
+                Retention::Local,
+            )?;
+        }
+        let pin = old.resume()?.ok_or("missing simultaneous publication")?;
+        let run = old.published_run(&pin)?;
+        assert_eq!(run["reports"][0]["number"], "1");
+        assert_eq!(run["reports"][1]["number"], "2");
+        let next = old
+            .import_circular(
+                at + std::time::Duration::from_secs(1),
+                br#"{"circularId":1,"version":2}"#,
+                Some("1"),
+            )?
+            .revision
+            .ok_or("missing next edition")?;
+        // The local copy still has the same time and bytes, but now sorts after 2.
+        assert_eq!(
+            old.db.execute(
+                "DELETE FROM members WHERE revision=? AND operation='first'",
+                [&pin]
+            )?,
+            1
+        );
+        drop(old);
+        let store = SqliteStore::open(dir, Circulars)?;
+        let read = |time| store.events_at(&pin, time, None, &Default::default());
+        assert!(
+            read(at - std::time::Duration::from_nanos(1))?
+                .assessed
+                .view
+                .cases
+                .reports
+                .is_empty()
+        );
+        assert!(matches!(read(at), Err(StoreError::Unavailable)));
+        let latest = store
+            .latest_events(&Default::default())?
+            .ok_or("lost edition")?;
+        assert_eq!(latest.assessed.revision, next);
+        let reports = &latest.assessed.view.cases.reports;
+        assert_eq!(reports.len(), 3);
+        assert_eq!(reports[0].number, "1");
+        assert_eq!(reports[1].number, "2");
+        assert_eq!(reports[2].version.as_deref(), Some("2"));
+        Ok(())
+    })
+}
+
 #[test]
 fn databases_cross_windows_and_unix_migration_line_endings() -> TestResult {
     for newline in ["\r\n", "\n"] {

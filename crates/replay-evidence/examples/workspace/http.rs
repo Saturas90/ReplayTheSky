@@ -1,4 +1,5 @@
 //! One bounded request per connection. Never interpret a target as a filename.
+use super::events::Query;
 use httparse::{Request, Status};
 use replay_evidence::app::MAX_DATA_BYTES;
 use replay_evidence::core::UtcTime;
@@ -20,7 +21,8 @@ pub struct SavedLookup {
 }
 
 pub enum Action {
-    Events(Option<String>, Option<SavedLookup>),
+    Events(Box<Query>),
+    Acknowledge(Vec<u8>),
     Asset(usize),
     Import(Vec<u8>),
     Fink(Vec<u8>),
@@ -117,7 +119,10 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
     }
     let target = request.path.ok_or(BAD_REQUEST)?;
     let lengths = values("content-length");
-    if matches!(target, "/api/import" | "/api/fink" | "/api/gcn") {
+    if matches!(
+        target,
+        "/api/import" | "/api/fink" | "/api/gcn" | "/api/events/acknowledge"
+    ) {
         if request.method != Some("POST") {
             return Err(WRONG_METHOD);
         }
@@ -142,6 +147,7 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
             .and_then(|v| v.parse::<usize>().ok())
             .ok_or(BAD_REQUEST)?;
         let limit = match target {
+            "/api/events/acknowledge" => 128,
             "/api/fink" => 1024,
             "/api/gcn" => 2048,
             _ => MAX_DATA_BYTES,
@@ -151,6 +157,7 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
         }
         let body = vec![0; size];
         return Ok(match target {
+            "/api/events/acknowledge" => Action::Acknowledge(body),
             "/api/fink" => Action::Fink(body),
             "/api/gcn" => Action::Gcn(body),
             _ => Action::Import(body),
@@ -168,9 +175,6 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
     }
     if !matches!(lengths.as_slice(), [] | [b"0"]) {
         return Err(BAD_REQUEST);
-    }
-    if target == "/api/events" {
-        return Ok(Action::Events(None, None));
     }
     if target == "/api/gcn/progress" {
         return Ok(Action::GcnProgress);
@@ -191,10 +195,19 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
         }
         return Err(MISSING);
     }
-    if let Some(tail) = target.strip_prefix("/api/events/") {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let events = |revision, lookup| {
+        Query::parse(revision, lookup, query)
+            .map(|q| Action::Events(Box::new(q)))
+            .ok_or(BAD_REQUEST)
+    };
+    if path == "/api/events" {
+        return events(None, None);
+    }
+    if let Some(tail) = path.strip_prefix("/api/events/") {
         let Some((revision, lookup)) = tail.split_once("/lookup/") else {
             if identifier(tail, 32) {
-                return Ok(Action::Events(Some(tail.into()), None));
+                return events(Some(tail.into()), None);
             }
             return Err(MISSING);
         };
@@ -221,10 +234,7 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
             handle: (*handle).into(),
             received,
         };
-        return Ok(Action::Events(
-            (revision != "latest").then(|| revision.into()),
-            Some(pin),
-        ));
+        return events((revision != "latest").then(|| revision.into()), Some(pin));
     }
     ASSETS
         .iter()
@@ -264,7 +274,11 @@ pub fn receive(stream: &mut TcpStream, session: &Session) -> io::Result<Option<A
             Err(status) => return reject(stream, status).map(|_| None),
         };
         let mut count = used - size;
-        if let Action::Import(body) | Action::Fink(body) | Action::Gcn(body) = &mut action {
+        if let Action::Import(body)
+        | Action::Fink(body)
+        | Action::Gcn(body)
+        | Action::Acknowledge(body) = &mut action
+        {
             if count > body.len() {
                 return reject(stream, BAD_REQUEST).map(|_| None);
             }

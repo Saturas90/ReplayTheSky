@@ -142,15 +142,22 @@ export class Atlas {
     params.set('z', String(zoom))
     for (const layer of this.instruments) params.append('instrument', layer)
   }
-  update(snapshot: Snapshot, chosen: CaseView | undefined, locator: string, centre: boolean) {
+  update(
+    snapshot: Snapshot,
+    chosen: CaseView | undefined,
+    locator: string,
+    centre: boolean,
+    visible: CaseView[] = snapshot.events,
+  ) {
     if (!this.active) return
     this.selected = chosen?.name ?? ''
     const chosenPoint = chosen?.position ?? chosen?.point
     this.locator = locator || (chosenPoint ? locationId(chosenPoint) : '')
-    const targets = snapshot.events.flatMap((event) =>
-      event.directions.map((position) => ({ event, position })),
-    )
-    const layers = [...new Set(targets.map((t) => t.position.instrument))].sort()
+    const targets = visible.flatMap((event) => event.directions.map((position) => ({ event, position })))
+    // Chart layers are independent of case filters, even with no matches.
+    const layers = [
+      ...new Set(snapshot.events.flatMap((e) => e.directions.map((p) => p.instrument))),
+    ].sort()
     for (const k of this.instruments) if (!layers.includes(k)) this.instruments.delete(k)
     const current = targets.find((t) => matches(t, this.selected, this.locator))
     if (centre && !current && chosen?.directions.length) {
@@ -182,14 +189,20 @@ export class Atlas {
     for (const input of panel.querySelectorAll('input'))
       input.checked = this.instruments.has(input.value)
     get('atlasCount').textContent =
-      `${new Set(this.targets.map((t) => t.event.name)).size} of ${snapshot.events.length} cases mapped`
+      `${new Set(this.targets.map((t) => t.event.name)).size} of ${visible.length} cases mapped`
     this.draw()
   }
   private draw() {
     if (!this.active) return
     const w = this.plot.clientWidth,
       h = this.plot.clientHeight
-    if (!w || !h) return
+    if (!w || !h) {
+      this.key = ''
+      get('atlasSymbols').replaceChildren()
+      get('atlasGrid').replaceChildren()
+      get('atlasScale').textContent = get('atlasCoord').textContent = ''
+      return
+    }
     this.readout()
     const { x, y, zoom } = this.view
     const key = JSON.stringify([

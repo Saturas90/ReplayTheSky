@@ -1,4 +1,5 @@
 import type { Received } from './workspace'
+import type { Display } from './workspace-filter'
 
 export const request = { mode: 'same-origin', cache: 'no-store', redirect: 'error' } as const
 export const decimal = /^[0-9]{1,128}$/
@@ -16,13 +17,41 @@ export function link(name: string, href: string, style = '') {
   return a
 }
 
-export function reportRoute(revision: string, sha256: string, anchor?: string | number) {
-  const href = '#revision=' + revision + '&report=' + sha256
+export function options({ query, hideMap }: Display) {
+  return (query.size ? '&' + query.toString() : '') + (hideMap ? '&map=off' : '')
+}
+
+export function selectEvent(hash: string, fromList = 1) {
+  if (location.hash === hash) return
+  location.hash = hash
+  history.replaceState({ fromList }, '')
+}
+
+export function changeView(hash: string, control: string) {
+  if (hash === location.hash) return
+  history.replaceState({ caseRoute: location.hash, control, fromList: history.state?.fromList }, '')
+  if (control === 'position' && history.state?.fromList) selectEvent(hash, history.state.fromList + 1)
+  else location.hash = hash
+}
+
+export function restoreControl(control: string, field: HTMLElement) {
+  if (history.state?.caseRoute === location.hash && history.state.control === control)
+    field.id = 'return'
+}
+
+export function reportRoute(
+  revision: string,
+  sha256: string,
+  anchor?: string | number,
+  display?: Display,
+) {
+  const pin = display?.pin ? '&lookup=' + display.pin : ''
+  const href = '#revision=' + revision + pin + (display ? options(display) : '') + '&report=' + sha256
   return anchor === undefined ? href : href + '&source=' + anchor
 }
 
 export function routeTo(snapshot: Received, index: number, anchor?: string | number) {
-  return reportRoute(snapshot.revision, snapshot.cases.reports[index].sha256, anchor)
+  return reportRoute(snapshot.revision, snapshot.cases.reports[index].sha256, anchor, snapshot.display)
 }
 
 export function utc(value: string | null) {

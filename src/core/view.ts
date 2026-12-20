@@ -58,6 +58,8 @@ export interface SmallCircle {
 export type FieldLayer = SkyLocation & { circle: SmallCircle | null; refines: string | null }
 export interface CaseView {
   name: string
+  openedAt: number
+  instruments: string[]
   mission: string
   type: string
   position: Position | null

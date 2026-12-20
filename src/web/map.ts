@@ -215,8 +215,8 @@ export class SkyMap {
     const rewound =
       (this.lastCutoff !== undefined && snapshot.at < this.lastCutoff) ||
       (snapshot.observed !== undefined &&
-        this.lastExposure !== undefined &&
-        snapshot.observed < this.lastExposure)
+        this.lastCutoff !== undefined &&
+        snapshot.observed < (this.lastExposure ?? this.lastCutoff))
     if (snapshot.at !== this.lastCutoff || this.lastExposure !== snapshot.observed) this.cancelGestures()
     const newRegion = this.region && this.region.fieldId !== previousPos?.fieldId
     this.lastCutoff = snapshot.at
@@ -265,7 +265,9 @@ export class SkyMap {
     if (!this.region || !this.previous) return
     const p = this.region
     const { w, h } = this.size
-    if (!w || !h) return
+    // A hidden map has no scale. Keep the newly centred overview until
+    // the user can open a field at a measurable size.
+    if (!w || !h) return this.overview()
     const candidates = this.visibleCandidates.map((point) => separation(p, point))
     const layers = includeComparison ? this.visibleComparisons : []
     const extent = Math.max(
@@ -540,11 +542,11 @@ export class SkyMap {
     const [factor, suffix] = angularUnits[this.units]
     return Number((arcseconds / factor).toPrecision(6)) + suffix
   }
-  private drawScale(p: ReturnType<typeof plane>, field: boolean) {
-    get('fieldScale').hidden = !field
+  private drawScale(p?: ReturnType<typeof plane>) {
+    get('fieldScale').hidden = !p
     const label = get('fieldScaleLabel')
     const bar = get('fieldScaleBar')
-    if (!field) {
+    if (!p) {
       label.textContent = ''
       bar.style.removeProperty('width')
       return
@@ -582,7 +584,20 @@ export class SkyMap {
   }
   draw() {
     const { w, h } = this.size
-    if (!w || !h) return
+    if (!w || !h) {
+      // A disabled or collapsed map must not retain an earlier drawing
+      // generation, including hidden labels, comparison choices or pixels.
+      this.pointsKey = this.skyKey = this.fieldControlKey = ''
+      this.root.classList.remove('local')
+      get('whole').hidden = get('fieldControls').hidden = true
+      get('points').replaceChildren()
+      get('fieldOptions').replaceChildren()
+      get('legend').replaceChildren()
+      get('credit').textContent = ''
+      this.canvas.width = this.canvas.height = 0
+      this.drawScale()
+      return
+    }
     const dpr = window.devicePixelRatio
     const sky = this.layers.has('Illustrative sky') && !this.previous
     const grid = this.layers.has('Coordinate grid')
@@ -606,7 +621,7 @@ export class SkyMap {
     get('fieldControls').hidden = !this.previous
     const field = this.previous ? this.region : undefined
     this.drawLegend(field)
-    this.drawScale(p, !!field)
+    this.drawScale(field ? p : undefined)
     const activeLayer = field && this.fieldLayers.find((item) => item.fieldId === field.fieldId)
     get('credit').textContent = field
       ? `${activeLayer?.refines ? 'Refinement · ' : ''}E left · N up${Math.abs(this.camera.decDeg) === 90 ? ' · RA 0° meridian' : ''}`
