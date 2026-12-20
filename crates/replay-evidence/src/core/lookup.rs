@@ -2,7 +2,7 @@
 //! revision and supplies successful pages belonging to this refresh only.
 mod evaluate;
 
-use super::{Angle, UtcTime, correlation::MentionState, reconciliation::Anchor};
+use super::{Angle, UtcTime, correlation::MentionState, reconciliation::Anchor, time::ExactUtc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -121,7 +121,12 @@ pub enum PageState {
 pub struct Synthetic {
     #[serde(deserialize_with = "unique_starts")]
     pub start_utc_by_candid: BTreeMap<String, UtcTime>,
+    #[serde(default, deserialize_with = "optional_bin")]
     pub complete_bin_utc: Option<UtcTime>,
+}
+
+fn optional_bin<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<UtcTime>, D::Error> {
+    Ok(Option::<ExactUtc>::deserialize(d)?.map(|bin| bin.0))
 }
 
 fn unique_starts<'de, D: serde::Deserializer<'de>>(
@@ -140,7 +145,7 @@ fn unique_starts<'de, D: serde::Deserializer<'de>>(
             mut map: A,
         ) -> Result<Self::Value, A::Error> {
             let mut starts = BTreeMap::new();
-            while let Some((id, at)) = map.next_entry()? {
+            while let Some((id, ExactUtc(at))) = map.next_entry()? {
                 if starts.insert(id, at).is_some() {
                     return Err(serde::de::Error::custom("duplicate synthetic detection ID"));
                 }

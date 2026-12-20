@@ -11,6 +11,7 @@ pub mod media;
 pub mod reconciliation;
 pub mod reports;
 pub mod sky;
+pub mod time;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

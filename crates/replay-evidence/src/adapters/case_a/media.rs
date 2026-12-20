@@ -1,7 +1,8 @@
 //! Closed set of six original, labelled 128 × 128 PNG controls. No provider pixels.
 use crate::core::correlation::DetectionKey;
 use crate::core::media::{Kind, ZtfRaster};
-use crate::core::{Detection, UtcTime};
+use crate::core::time::{Format, Rounding, Scale, Tai, Time};
+use crate::core::{Detection, TimeBasis};
 use sha2::{Digest, Sha256};
 
 pub(super) const OBJECT: &str = "ZTF26aaonmha";
@@ -57,12 +58,20 @@ pub(super) fn matches_exposure(d: &Detection) -> bool {
     if d.object_id != OBJECT || d.band != Some("g") {
         return false;
     }
-    let exposure = match (d.candid.as_str(), d.jd.as_str()) {
-        (FIRST, "2461121.8162615998") => "2026-03-22T07:35:25.002222720Z",
-        (SECOND, "2461125.8217592998") => "2026-03-26T07:43:20.003502720Z",
-        _ => return false,
+    if !matches!(
+        (d.candid.as_str(), d.jd.as_str()),
+        (FIRST, "2461121.8162615998") | (SECOND, "2461125.8217592998")
+    ) {
+        return false;
+    }
+    let scale = match d.time_basis {
+        TimeBasis::AssumedUtcForFixture => Scale::Utc,
     };
-    d.observed_at == exposure.parse::<UtcTime>().expect("fixed ZTF exposure")
+    let Some(at) = Tai::from_utc(d.observed_at) else {
+        return false;
+    };
+    Time::parse(&d.jd, Format::Jd(scale), Rounding::Exact)
+        .is_some_and(|jd| jd.earliest == at && jd.latest == at)
 }
 
 /// The manifest is independent of the delivery list, its order and its files.

@@ -259,6 +259,35 @@ fn named_path_checks_the_full_half_open_bin_and_scoped_history()
         }
     }
 
+    // The last ordinary second lies outside the midnight bin on a leap day.
+    let midnight = "2017-01-01T00:00:00Z";
+    let leap = "2016-12-31T23:59:60Z";
+    for (bin, time, state) in [
+        (midnight, "23:59:59.750", MentionState::Unresolved),
+        (midnight, "23:59:60.499999999", MentionState::Unresolved),
+        (midnight, "23:59:60.500", MentionState::Attached),
+        (leap, "23:59:59.500", MentionState::Attached),
+        (leap, "23:59:60.500", MentionState::Unresolved),
+    ] {
+        let shifted = std::str::from_utf8(report.bytes)?.replace("2026-03-22T07:35:25Z", bin);
+        let mut bytes: serde_json::Value = serde_json::from_slice(history.bytes)?;
+        bytes["completeBinUtc"] = serde_json::json!(bin);
+        bytes["rows"][0]["assumedUtc"] = serde_json::json!(format!("2016-12-31T{time}Z"));
+        let bytes = serde_json::to_vec(&bytes)?;
+        let input = [
+            Delivery {
+                bytes: shifted.as_bytes(),
+                ..report.clone()
+            },
+            Delivery {
+                bytes: &bytes,
+                ..history.clone()
+            },
+        ];
+        let evidence = snapshot(&input, history.received_at)?;
+        assert_eq!(evaluate(&evidence).mentions[0].state, state, "{time}");
+    }
+
     // A reply captured before any valid request cause cannot later answer it.
     let retry = Delivery {
         received_at: history.received_at + TimeDelta::seconds(1),

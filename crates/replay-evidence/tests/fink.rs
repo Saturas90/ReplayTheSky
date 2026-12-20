@@ -330,6 +330,49 @@ fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision
         let view = plan.evaluate(&pages, at("08:00:00")).unwrap();
         assert_eq!(view.attachments[0].state, state, "{time} {filter} {mag}");
     }
+
+    let plan = selected(&NAMED.replace("2026-03-22 at 07:35:25", "2017-01-01 at 00:00:00"));
+    let query = first(&plan);
+    let body = format!("[{}]", row(FIRST));
+    for (time, expected) in [("23:59:59.750", Unresolved), ("23:59:60.500", Attached)] {
+        let start = format!("2016-12-31T{time}Z").parse().unwrap();
+        let control = Synthetic {
+            start_utc_by_candid: [(FIRST.into(), start)].into(),
+            complete_bin_utc: Some("2017-01-01T00:00:00Z".parse().unwrap()),
+        };
+        let pages = [decode(
+            &query,
+            body.as_bytes(),
+            at("08:00:00"),
+            1,
+            Last,
+            Some(&control),
+        )
+        .unwrap()];
+        let view = plan.evaluate(&pages, at("08:00:00")).unwrap();
+        assert_eq!(view.attachments[0].state, expected, "{time}");
+    }
+
+    for (start, bin) in [
+        ("07:35:25-00:00", "07:35:25Z"),
+        ("07:35:25Z", "07:35:25.0000000001Z"),
+    ] {
+        let raw = json!({
+            "startUtcByCandid": {FIRST: format!("2026-03-22T{start}")},
+            "completeBinUtc": format!("2026-03-22T{bin}"),
+        });
+        assert!(serde_json::from_value::<Synthetic>(raw).is_err());
+    }
+
+    let control = Synthetic {
+        complete_bin_utc: Some("2016-12-31T23:59:60Z".parse().unwrap()),
+        ..Synthetic::default()
+    };
+    for (fraction, complete) in [("499999999", false), ("500", true)] {
+        let received = format!("2016-12-31T23:59:60.{fraction}Z").parse().unwrap();
+        let page = decode(&query, b"[]", received, 1, Last, Some(&control));
+        assert_eq!(page.is_ok(), complete);
+    }
 }
 
 #[test]

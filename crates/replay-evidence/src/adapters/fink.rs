@@ -16,8 +16,9 @@ use crate::core::{
     },
     reconciliation::{Anchor, Status},
     reports::Detail,
+    time,
 };
-use chrono::{NaiveDateTime, TimeDelta};
+use chrono::NaiveDateTime;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -335,9 +336,7 @@ pub fn decode(
     let complete_bin_utc = synthetic.and_then(|s| s.complete_bin_utc);
     if number == 0
         || complete_bin_utc.is_some_and(|bin| {
-            bin.timestamp_subsec_nanos() != 0
-                || received_at - bin < TimeDelta::milliseconds(500)
-                || matches!(query, Lookup::Cone(_))
+            !time::complete_bin(bin, received_at) || matches!(query, Lookup::Cone(_))
         })
         || synthetic.is_some_and(|s| s.start_utc_by_candid.values().any(|at| *at > received_at))
     {

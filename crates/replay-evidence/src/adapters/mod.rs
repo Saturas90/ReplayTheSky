@@ -119,7 +119,7 @@ struct ConeInput {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct MentionInput {
     object_id: String,
-    rounded_utc: UtcTime,
+    rounded_utc: time::ExactUtc,
     band: String,
     mag: f64,
     sigma_mag: f64,
@@ -130,7 +130,7 @@ struct MentionInput {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct HistoryInput {
     object_id: String,
-    complete_bin_utc: Option<UtcTime>,
+    complete_bin_utc: Option<time::ExactUtc>,
     rows: Vec<Object<RawDetection>>,
 }
 
@@ -156,7 +156,7 @@ struct RawDetection {
     #[serde(rename = "i:isdiffpos")]
     positive: Option<bool>,
     #[serde(rename = "assumedUtc")]
-    assumed_utc: UtcTime,
+    assumed_utc: time::ExactUtc,
 }
 
 fn validate(condition: bool, path: &str) -> Result<(), String> {
@@ -211,7 +211,7 @@ fn circular(input: ReportInput, requested: &str, received: UtcTime) -> Result<Ci
     }
     let mention = input.mention.map(|Object(m)| Mention {
         object_id: m.object_id,
-        rounded_utc: m.rounded_utc,
+        rounded_utc: m.rounded_utc.0,
         band: m.band,
         mag: m.mag,
         sigma_mag: m.sigma_mag,
@@ -222,7 +222,10 @@ fn circular(input: ReportInput, requested: &str, received: UtcTime) -> Result<Ci
             !m.object_id.trim().is_empty() && !m.band.is_empty() && m.sigma_mag >= 0.0,
             "mention",
         )?;
-        validate(m.rounded_utc.timestamp_subsec_nanos() == 0, "roundedUtc")?;
+        validate(
+            time::Tai::whole_second(m.rounded_utc).is_some(),
+            "roundedUtc",
+        )?;
     }
     Ok(Circular {
         number: input.circular_id,
@@ -254,13 +257,14 @@ fn detection(row: RawDetection, requested: &str, received: UtcTime) -> Result<De
             .is_some_and(|(day, fraction)| digits(day) && digits(fraction)),
         "i:jd",
     )?;
-    validate(row.assumed_utc <= received, "assumedUtc")?;
+    let time::ExactUtc(assumed_utc) = row.assumed_utc;
+    validate(assumed_utc <= received, "assumedUtc")?;
     validate(row.sigma.is_none_or(|s| s >= 0.0), "i:sigmapsf")?;
     Ok(Detection {
         object_id: row.object_id,
         candid: row.candid,
         jd: row.jd,
-        observed_at: row.assumed_utc,
+        observed_at: assumed_utc,
         time_basis: TimeBasis::AssumedUtcForFixture,
         available_at: None,
         ra_deg: row.ra,
@@ -312,12 +316,9 @@ fn decode(delivery: &Delivery<'_>, retries: Vec<UtcTime>) -> Result<Receipt, Str
                 !object.trim().is_empty() && reply.object_id == *object,
                 "history objectId",
             )?;
-            if let Some(bin) = reply.complete_bin_utc {
-                validate(
-                    bin.timestamp_subsec_nanos() == 0
-                        && *received_at - bin >= chrono::TimeDelta::milliseconds(500),
-                    "completeBinUtc",
-                )?;
+            let complete_bin_utc = reply.complete_bin_utc.map(|bin| bin.0);
+            if let Some(bin) = complete_bin_utc {
+                validate(time::complete_bin(bin, *received_at), "completeBinUtc")?;
             }
             let rows = reply
                 .rows
@@ -329,7 +330,7 @@ fn decode(delivery: &Delivery<'_>, retries: Vec<UtcTime>) -> Result<Receipt, Str
                 .collect::<Result<_, _>>()?;
             Evidence::History(History {
                 object_id: reply.object_id,
-                complete_bin_utc: reply.complete_bin_utc,
+                complete_bin_utc,
                 rows,
             })
         }

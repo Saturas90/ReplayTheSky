@@ -1,6 +1,5 @@
 use super::*;
-use crate::core::{angles, decimal};
-use chrono::TimeDelta;
+use crate::core::{angles, decimal, time};
 
 impl Plan {
     /// Rebuild the work list from this refresh's received prefix. Initially
@@ -238,11 +237,10 @@ fn compatible(claim: &Description, row: &Measurement) -> bool {
     if row.band.is_some_and(|b| b != claim.band) {
         return false;
     }
-    if let (Some(t), Some(start)) = (claim.utc, row.synthetic_start_utc) {
-        let half = TimeDelta::milliseconds(500);
-        if !(-half..half).contains(&(start - t)) {
-            return false;
-        }
+    if let (Some(t), Some(start)) = (claim.utc, row.synthetic_start_utc)
+        && !time::rounds_to(start, t)
+    {
+        return false;
     }
     let (Some(sigma), Some(error)) = (&claim.sigma_mag, &row.sigma_mag) else {
         return true;

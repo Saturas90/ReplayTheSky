@@ -180,6 +180,8 @@ fn every_prefix_is_independent_of_future_bytes_requests_and_ingestion_order() ->
 
 #[test]
 fn frozen_photometry_retains_raw_provenance_and_unknown_availability() -> Result<(), String> {
+    use replay_evidence::core::time::{Format, Rounding, Scale, Tai, Time, VERSION};
+
     let t = at("2026-03-26T08:00:00Z");
     let pilot = snapshot(&case_a::pilot(), t)?;
     let full = case_a::two_epochs();
@@ -204,6 +206,15 @@ fn frozen_photometry_retains_raw_provenance_and_unknown_availability() -> Result
             assert_eq!(row.available_at, None);
             assert_eq!(row.object_id, "ZTF26aaonmha");
             assert!(entry.received_at > row.observed_at);
+            let format = Format::Jd(Scale::Utc);
+            let source = Time::parse(&row.jd, format, Rounding::Exact).unwrap();
+            assert_eq!(source.raw, row.jd);
+            assert_eq!(source.fraction, row.jd.split_once('.').unwrap().1);
+            assert_eq!(source.format, format);
+            assert_eq!(source.rounding, Rounding::Exact);
+            assert_eq!(source.version, VERSION);
+            assert_eq!(source.earliest, Tai::from_utc(row.observed_at).unwrap());
+            assert_eq!(source.latest, source.earliest);
             Some((row.candid.as_str(), row.jd.as_str(), row.observed_at))
         })
         .collect();
@@ -274,6 +285,8 @@ fn mismatches_and_invalid_source_rows_are_rejected_at_their_boundary()
         ("0.4184451", "91", "i:dec"),
         ("0.4184451", "-90.000000000000001", "i:dec"),
         ("3367316265315015017", "1e3", "i:candid"),
+        ("25.002222720Z", "25.0022227201Z", "assumedUtc"),
+        ("25.002222720Z", "25.002222720-00:00", "assumedUtc"),
         ("19.699455", r#"1,"i:magpsf":2"#, "i:magpsf"),
     ] {
         let mut item = source.clone();

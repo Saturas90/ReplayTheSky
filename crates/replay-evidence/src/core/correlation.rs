@@ -7,7 +7,6 @@ use super::{
     angles::compare_to_circle,
     position::{PositionDecision, decide},
 };
-use chrono::TimeDelta;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -334,9 +333,7 @@ fn detection_records<'a>(histories: &CapturedHistories<'a>) -> Vec<DetectionReco
 }
 
 fn possibly_matches(mention: &Mention, row: &Detection) -> bool {
-    let offset = row.observed_at - mention.rounded_utc;
-    let half_second = TimeDelta::milliseconds(500);
-    if !(-half_second..half_second).contains(&offset)
+    if !super::time::rounds_to(row.observed_at, mention.rounded_utc)
         || row.band.is_some_and(|band| band != mention.band)
     {
         return false;
@@ -625,7 +622,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Evaluation<'_> {
                 .flatten()
                 .filter_map(|&(source, history)| {
                     (history.complete_bin_utc == Some(claim.rounded_utc)
-                        && source.received_at - claim.rounded_utc >= TimeDelta::milliseconds(500))
+                        && super::time::complete_bin(claim.rounded_utc, source.received_at))
                     .then_some(source)
                 })
                 .collect();
