@@ -58,7 +58,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | [ISSUE-0003](docs/issues/ISSUE-0003.md) | Evaluate cone and mention paths with reasons | DONE | P0 | M | 0002 | A |
 | [ISSUE-0004](docs/issues/ISSUE-0004.md) | Open and step through the source-backed browser case | DONE | P0 | M | 0003 | A |
 | [ISSUE-0005](docs/issues/ISSUE-0005.md) | Select photometry and see bound image states | DONE | P0 | M | 0004 | A |
-| [ISSUE-0006](docs/issues/ISSUE-0006.md) | Publishable quick start and real case walkthrough in the existing README | REVIEW | P1 | S | 0005 | B |
+| [ISSUE-0006](docs/issues/ISSUE-0006.md) | Publishable quick start and real case walkthrough in the existing README | DONE | P1 | S | 0005 | B |
 | [ISSUE-0007](docs/issues/ISSUE-0007.md) | Select the same timed event from overview or list | DONE | P0 | M | 0005 | B |
 | ISSUE-0008 | [Local field and instrument layers](docs/sky-map-and-replay.md#local-field), MAP2 | DONE | P0 | M | 0007 | B |
 | ISSUE-0009 | [Playback, pause, skip, observation cursor and Back](docs/sky-map-and-replay.md#one-view-at-a-time), UI2 | DONE | P0 | M | 0008 | B |
@@ -76,7 +76,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ISSUE-0021 | [Run offline checks and Chromium from a clean CI checkout](docs/acceptance.md#commands) | DONE | P1 | S | 0005 | B |
 | ISSUE-0022 | [Extend the README with the tested map-to-source path](docs/sky-map-and-replay.md#guided-replay), actual credited screenshot and optional recording | BACKLOG | P1 | S | 0006, 0019 | B |
 | ISSUE-0023 | [Verify the complete release on clean data](docs/acceptance.md), retain evidence and unresolved limitations | BACKLOG | P1 | S | 0020, 0021, 0022 | B |
-| [ISSUE-0024](docs/issues/ISSUE-0024.md) | Rust maintenance · Remove avoidable clones and make failure handling explicit | REVIEW | — | M | 0005, 0011 | — |
+| [ISSUE-0024](docs/issues/ISSUE-0024.md) | Rust maintenance · Remove avoidable clones and make failure handling explicit | DONE | — | M | 0005, 0011 | — |
 
 A task moves from BACKLOG to READY only when every prerequisite has evidence and required inputs are available. Claim it as IN_PROGRESS, submit it for REVIEW after checks and mark DONE only on acceptance. Return review failures to IN_PROGRESS. Record concrete impediments as BLOCKED, then reassess readiness when resolved. Reopen on invalidated evidence. Never recycle IDs.
 

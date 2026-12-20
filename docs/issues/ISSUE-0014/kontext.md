@@ -43,6 +43,6 @@ None.
 
 ## Stand
 
-Blocked. Both exposure rows agree with the March observations. The IRSA alert archive HEAD requests returned 404. The six local previews still lack an independent packet. The ALeRCE endpoint and metadata do not establish permission for retention and derived previews. Verify coverage, endpoint and terms for a keyed packet before probing. An independently permitted native trio is also acceptable. Check both identifiers, three kinds, orientation, masks and native pixels. Keep ISSUE-0015 in backlog. No other issue is ready. ISSUE-0006 and ISSUE-0024 await acceptance.
+Blocked. Both exposure rows agree with the March observations. The IRSA alert archive HEAD requests returned 404. The six local previews still lack an independent packet. The ALeRCE endpoint and metadata do not establish permission for retention and derived previews. Verify coverage, endpoint and terms for a keyed packet before probing. An independently permitted native trio is also acceptable. Check both identifiers, three kinds, orientation, masks and native pixels. Keep ISSUE-0015 in backlog.
 
 The IRSA evidence review on irsa-r1/ closed without blockers. I1 added both exact paths. Documentation only on de119bc. Checked the recorded digests and paths, local links, file size and git diff --check. No local build or browser rerun for this note. The preceding full verification passed on [GitHub Actions](https://github.com/Saturas90/ReplayTheSky/actions/runs/50643054606).

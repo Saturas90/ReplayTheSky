@@ -24,6 +24,8 @@ None.
 
 ## Stand
 
-ISSUE-0006 in REVIEW. Round 1 closed with no critical or high findings. R1-01 and R1-02 resolved in the guided replay and both walkthroughs. Snapshot `docs-r1/`, report `findings-r1.md`, corrections `fix-r1.diff` and `fixes-r1.md` in the local gate directory. No deferrals. The parallel map changes belong to ISSUE-0007 and remain outside these results.
+Accepted on 2026-12-20. Round 1 closed with no critical or high findings. R1-01 and R1-02 resolved in the guided replay and both walkthroughs. Snapshot `docs-r1/`, report `findings-r1.md`, corrections `fix-r1.diff` and `fixes-r1.md` in the local gate directory. No deferrals. The parallel map changes belong to ISSUE-0007 and remain outside these results.
 
-The local `node` scripts `tabs.mjs` and `pilot.mjs` passed against the isolated Rust build. Tab preserved 08:01 before rewind. Pilot delivery moved from 20″ at 04:34 to 10″ at 04:35. A busy test port delayed the pilot check until the other process exited. The final document check covered 113 local links, 16 named npm scripts, `npm test` and the screenshot. Await human acceptance. The next feature is ISSUE-0007.
+The local `node` scripts `tabs.mjs` and `pilot.mjs` passed against the isolated Rust build. Tab preserved 08:01 before rewind. Pilot delivery moved from 20″ at 04:34 to 10″ at 04:35. A busy test port delayed the pilot check until the other process exited. The final document check covered 113 local links, 16 named npm scripts, `npm test` and the screenshot.
+
+The [clean Windows verification](https://github.com/Saturas90/ReplayTheSky/actions/runs/50645229622) passed on `b51169a`. The register now records the explicit acceptance. This closure changes documentation only. The original checks and their limits are recorded above.
