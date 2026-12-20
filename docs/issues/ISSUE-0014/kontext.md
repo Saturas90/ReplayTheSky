@@ -16,26 +16,30 @@ On 2026-12-19 UTC the local preview package contained six PNG files and no indep
 
 The [object detections](https://api.alerce.online/ztf/v1/objects/ZTF26aaonmha/detections) metadata request at 22:25:38 UTC returned HTTP 200, 23,087 bytes and 39 rows. A row had the exact string 3367316265315015017, fid 1 and has_stamp true. The object ID here is request scope only. At 22:25:59 UTC the [Fink subset](https://api.ztf.fink-portal.org/api/v1/objects?objectId=ZTF26aaonmha&columns=i:candid,i:programid,i:fid,i:jd&output-format=json) returned HTTP 200, 2,032 bytes and 24 rows. The matching integer parsed losslessly with fid 1 and programid 1, the [public survey](https://irsa.ipac.caltech.edu/data/ZTF/docs/ztf_pipelines_deliverables.pdf#page=72). Neither total establishes coverage. Requests used curl.exe with pinned public IPv4, TLS, no proxy or redirects, identity encoding, ten seconds and a 5 MiB cap. Only selected metadata and status were logged locally in coverage.log, program.log, db-docs.log and avro-docs.log.
 
-For these object and schema requests Python selected a global, nonreserved, non-multicast IPv4 address from DNS and bound it with `--resolve`. The sanitized invocation below ran through Python subprocess with a 12-second timeout.
+Requests used bounded HTTPS with pinned public IPv4, no redirects and a 5 MiB cap. IDs were compared losslessly.
 
-```text
-curl.exe -q --silent --show-error --proto '=https' --max-redirs 0 --max-time 10 --noproxy '*' --max-filesize 5242880 --header 'Accept-Encoding: identity' --resolve "${hostName}:443:${addr}" --write-out '\n%{http_code} %{content_type}' "https://${hostName}${path}"
-```
+At that earlier stage, the [ZTF releases](https://www.ztf.caltech.edu/ztf-public-releases.html), [ALeRCE service and client](https://alerce.readthedocs.io/en/latest/apis.html) and service schemas establish access methods. I could not verify terms covering local retention of this broker packet and derived previews. [IRSA terms](https://irsa.ipac.caltech.edu/data_use_terms.html) describe IRSA holdings. No matching IRSA product or licence for this packet was established. Redistribution and screenshot rights remain separate. No packet, image, default latest or nightly archive was fetched. No native arrays or digests have been qualified.
 
-Python split stdout with `data, _, status = result.stdout.rpartition(b'\n')` and accepted only exit 0, HTTP 200 and at most 5242880 bytes. It parsed `rows = json.loads(data)` and compared `str(r.get('candid'))` or, for Fink, `str(r.get('i:candid'))` with `3367316265315015017` without converting through a floating-point number.
+A repeated full-column March 22 metadata request timed out with curl exit 28 and zero bytes. Narrower requests succeeded.
 
-The [ZTF releases](https://www.ztf.caltech.edu/ztf-public-releases.html), [ALeRCE service and client](https://alerce.readthedocs.io/en/latest/apis.html) and service schemas establish access methods. I could not verify terms covering local retention of this broker packet and derived previews. [IRSA terms](https://irsa.ipac.caltech.edu/data_use_terms.html) describe IRSA holdings. No matching IRSA product or licence for this packet was established. Redistribution and screenshot rights remain separate. No packet, image, default latest or nightly archive was fetched. No native arrays or digests have been qualified.
-
-On 2026-12-20 UTC the [IRSA metadata API](https://irsa.ipac.caltech.edu/docs/program_interface/ztf_api.html) was checked on `irsa.ipac.caltech.edu` with the curl invocation above. A full-column request for March 22 returned one row. Repeating it timed out with curl exit 28 and no bytes. The two narrower queries below succeeded. For `/ibe/search/ztf/products/sci`, the first narrow request used `POS=149.9287041,0.4184451`, `WHERE=obsjd%3E2461121.81625+AND+obsjd%3C2461121.81628` and `COLUMNS=field,ccdid,qid,filtercode,obsdate,obsjd,filefracday,imgtypecode`. At 14:56:28 UTC it returned HTTP 200, 1,150 bytes and SHA-256 `25465abc122ce942aac121f30c095e52f98b65bf5cf9dece69ee984bb8cb6b6f`. One row gave field 417, CCD 14, quadrant 2, filter zg, obsjd 2461121.816261600, filefracday 20260322316250 and imgtype o.
-
-The second narrow request used the same path and columns with `POS=149.9286519,0.4184419` and `WHERE=obsjd%3E2461125.82175+AND+obsjd%3C2461125.82177`. At 14:57:25 UTC it returned HTTP 200, 1,180 bytes and SHA-256 `f222f23bb02cd2b5059abf004c13137506d9ebaaf9005eb2ff8eaca9928615e3`. One row gave field 417, CCD 14, quadrant 2, filter zg, obsjd 2461125.821759300, filefracday 20260326321759 and imgtype o. These exposure rows do not independently bind either detection to a packet.
+On 2026-12-20 the [IRSA metadata API](https://irsa.ipac.caltech.edu/docs/program_interface/ztf_api.html) returned one exposure row each for March 22 and 26, both field 417, CCD 14, quadrant 2, filter zg and image type o. Their filefracday values were 20260322316250 and 20260326321759. These rows alone did not bind detections to packets.
 
 Adding `--head` returned HTTP 404 for both quadrant archives.
 
 - `/ibe/data/ztf/products/sci/2026/0322/316250/ztf_20260322316250_000417_zg_c14_o_q2_alerts.tar.gz`
 - `/ibe/data/ztf/products/sci/2026/0326/321759/ztf_20260326321759_000417_zg_c14_o_q2_alerts.tar.gz`
 
-HEAD requests for the corresponding `sciimg.fits` paths returned HTTP 200 with Content-Length 37872000 and curl exit 63 under the cap. A March 22 `diffimlog.txt` HEAD returned HTTP 200. The [release guide section 8.a](https://irsa.ipac.caltech.edu/data/ZTF/docs/releases/dr24/ztf_release_notes_dr24.pdf#page=9) supplied naming conventions only. No image data or product bodies were fetched. These results do not establish coverage, native binding or permission for local retention and derived previews of the ALeRCE packet. The existing blocker and prerequisites remain unchanged and 0015 remains in backlog.
+HEAD requests for the corresponding `sciimg.fits` paths returned HTTP 200 with Content-Length 37872000 and curl exit 63 under the cap. A March 22 `diffimlog.txt` HEAD returned HTTP 200. The [release guide section 8.a](https://irsa.ipac.caltech.edu/data/ZTF/docs/releases/dr24/ztf_release_notes_dr24.pdf#page=9) supplied naming conventions only. No image data or product bodies were fetched. At that earlier stage these results did not establish coverage, native binding or permission for local retention and derived previews of the ALeRCE packet.
+
+## Direct IRSA qualification
+
+The public [March 22 processing log](https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2026/0322/316250/ztf_20260322316250_000417_zg_c14_o_q2_log.txt) identified the `alerts_ztf.tar.gz` suffix and member. Its SHA-256 was `7dc74b61acedfb5591d219d0f4f251b3faeb6482843bf041f028e14c088ba5dc` and its size was 1,242,169 bytes. The earlier `alerts.tar.gz` HEAD requests above returned 404. The two successful direct archive responses and their exact URLs, UTC retrieval times, sizes and digests are recorded in [irsa.json](irsa.json). No nightly archive was fetched.
+
+The bounded retrieval used fixed HTTPS IRSA URLs and a 5 MiB limit before and after decompression. Binary response bytes were separated from HTTP status before checking either. Only the exact archive basenames belong in `.local/qualification-0014`. The [qualification guide](qualification.md) describes the offline check.
+
+On 2026-12-20 fastavro 1.14.0 independently decoded both packets for ZTF26aaonmha, detections 3367316265315015017 and 3371321755315015006. All six native pixel SHA-256 values and invalid masks matched. No samples were invalid and 23,814 grey and alpha pairs were checked. This qualifies direct IRSA packets, not Fink PNGs or historical availability. ISSUE-0015 remains separate.
+
+The project chose local analysis and private previews of these two public programme 1 observations without image distribution. [IRSA terms sections 1.1–1.4](https://irsa.ipac.caltech.edu/data_use_terms.html) describe CC0 for most public holdings, not a blanket licence. Credit IRSA and ZTF using the [IRSA ZTF overview](https://irsa.ipac.caltech.edu/onlinehelp/ztf/ztf/overview.html), [IRSA service citation](https://doi.org/10.26131/IRSA539) and [ZTF releases](https://www.ztf.caltech.edu/ztf-public-releases.html). These terms do not transfer rights from Fink or ALeRCE.
 
 ## Deferred
 
@@ -43,6 +47,8 @@ None.
 
 ## Stand
 
-Blocked. Both exposure rows agree with the March observations. The IRSA alert archive HEAD requests returned 404. The six local previews still lack an independent packet. The ALeRCE endpoint and metadata do not establish permission for retention and derived previews. Verify coverage, endpoint and terms for a keyed packet before probing. An independently permitted native trio is also acceptable. Check both identifiers, three kinds, orientation, masks and native pixels. Keep ISSUE-0015 in backlog.
+Accepted on the direct IRSA route for both detections. No runtime change or historical availability claim. Local previews only. ISSUE-0015 is ready. Round 1 on packet-r1/ closed without blockers. All three medium findings resolved (packet-r1/findings.md). Gate input packet-input/ on 9ec852d, closing notes in packet-commit/.
 
-The IRSA evidence review on irsa-r1/ closed without blockers. I1 added both exact paths. Documentation only on de119bc. Checked the recorded digests and paths, local links, file size and git diff --check. No local build or browser rerun for this note. The preceding full verification passed on [GitHub Actions](https://github.com/Saturas90/ReplayTheSky/actions/runs/50643054606).
+After fixing the Avro import, borrowed decoding and Clippy findings, cargo test --locked --offline --example qualify_ztf passed 3 tests including swapped epochs, changed IDs, native order, invalid pixels, digest and length limits. cargo run --locked --offline --example qualify_ztf matched the independent decode and pixel checks above.
+
+Clean Windows checkout, Node 26.15.1, npm 11.21.3, Rust 1.100.1 MSVC. npm ci, cargo fetch --locked, Chromium installation and offline npm run verify passed (166 Cargo including doctest, 65 Vitest, 23 Playwright, browser and workspace checks). The private demo was absent there. Separately passed cargo test --locked --offline --lib --test browser -- --ignored ztf (2), npm run build, the skipped Playwright late-response case and node scripts/rust-ui.mjs browser-tests with both private viewports. These demo checks do not prove packet identity.

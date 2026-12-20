@@ -17,7 +17,15 @@ sha2 = "0.10"
 tokio = { version = "1", features = ["rt", "net", "time"] }
 
 [dev-dependencies]
+apache-avro = "=0.23.0"
 base64 = "0.22"
+flate2 = "=1.1.11"
 http = "1"
 http-body = "1"
 httparse = "1.10.1"
+png = "=0.18.1"
+tar = { version = "=0.4.47", default-features = false }
+
+[[example]]
+name = "qualify_ztf"
+test = true

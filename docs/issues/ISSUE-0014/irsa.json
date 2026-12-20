@@ -1,0 +1,88 @@
+[
+  {
+    "utc": "2026-12-20T19:03:21+00:00",
+    "uri": "https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2026/0322/316250/ztf_20260322316250_000417_zg_c14_o_q2_alerts_ztf.tar.gz",
+    "sha256": "f2cc19657e156eacde1fd17bff0ee17800b7ffc5653d952bd2d12b04c19271cf",
+    "size": 209575,
+    "member": "ztf_20260322316250_000417_zg_c14_o_q2_alerts_ztf/3367316265315015017.avro",
+    "memberSize": 83730,
+    "memberSha256": "04d49d4799e33730f560e4337b6a75e44e564930e30d0d54cd68fe6be782184b",
+    "candid": "3367316265315015017",
+    "pid": "3367316265315",
+    "jd": "2461121.8162616",
+    "objectId": "ZTF26aaonmha",
+    "fid": 1,
+    "programid": 1,
+    "jdstartref": 2458202.754676,
+    "jdendref": 2458441.984757,
+    "products": {
+      "cutoutScience": {
+        "file": "candid3367316265315015017_pid3367316265315_targ_sci.fits.gz",
+        "gzipSha256": "888b8e4f59f453fb7551866577dc6cd368a230ee5601e07de3dbd6e8e515e93b",
+        "fitsSha256": "fb1f7c00c498091ead9323c7f9739fddcc82d2a959bf997a2b89e3d30650e068",
+        "pixelsSha256": "4cfcf2214a7dbc0eca9895275abaf4848f19b7e42cdf3e80b91e387f3715c164",
+        "invalid": 0,
+        "invalidMask": "750ffcf9018e0498c4330184bf75ad69780bcf534b0224bef2150685e22edb91"
+      },
+      "cutoutTemplate": {
+        "file": "candid3367316265315015017_ref.fits.gz",
+        "gzipSha256": "c2c68b80e515a4409c4889a647771dd36889e322a16f9fd15b095eb960ed4398",
+        "fitsSha256": "05821699ea3d774ff0adb4e222f602384362d0ba16b6390c1f8d8aebcdfdb9d7",
+        "pixelsSha256": "e7446a5de838001993c5ce208d9d5a09a32cec560ffc4aa51c1a0f6be6b837f6",
+        "invalid": 0,
+        "invalidMask": "750ffcf9018e0498c4330184bf75ad69780bcf534b0224bef2150685e22edb91"
+      },
+      "cutoutDifference": {
+        "file": "candid3367316265315015017_pid3367316265315_targ_scimref.fits.gz",
+        "gzipSha256": "723cb2cd9d4fe78dbe2bab00a2a9e3cc54572ae0153a1b05b5c57a965c8debb2",
+        "fitsSha256": "56efe7041363eef2da0b604980142625a9e50258fd625257201f2b25a2543a48",
+        "pixelsSha256": "6788ff1f037e96f150881776db468c6f9ac13e5a5d779ae62ae345f030694812",
+        "invalid": 0,
+        "invalidMask": "750ffcf9018e0498c4330184bf75ad69780bcf534b0224bef2150685e22edb91"
+      }
+    }
+  },
+  {
+    "utc": "2026-12-20T19:03:24+00:00",
+    "uri": "https://irsa.ipac.caltech.edu/ibe/data/ztf/products/sci/2026/0326/321759/ztf_20260326321759_000417_zg_c14_o_q2_alerts_ztf.tar.gz",
+    "sha256": "d3b67cd4f11f0ecbcef7a00b113e1823c4038e14f082e3a5cd47e8796c7a0a9c",
+    "size": 254664,
+    "member": "ztf_20260326321759_000417_zg_c14_o_q2_alerts_ztf/3371321755315015006.avro",
+    "memberSize": 85240,
+    "memberSha256": "680f67a1b14200af9f93377b0620949c8d625e5fc57f702a07a76fc2269af398",
+    "candid": "3371321755315015006",
+    "pid": "3371321755315",
+    "jd": "2461125.8217593",
+    "objectId": "ZTF26aaonmha",
+    "fid": 1,
+    "programid": 1,
+    "jdstartref": 2458202.754676,
+    "jdendref": 2458441.984757,
+    "products": {
+      "cutoutScience": {
+        "file": "candid3371321755315015006_pid3371321755315_targ_sci.fits.gz",
+        "gzipSha256": "07437cad6f6f616731282d704bec393aac1fd887384d45cb4e6ea9afbe7cabbf",
+        "fitsSha256": "6579493c9533c6c23e9ea0a9f633ce9f640505e51320ef8193c7054ac5feb5bb",
+        "pixelsSha256": "3a17348d26fb54fd7e1eb6002de7776c90026a53e2ec5e456e98e7190f7d8937",
+        "invalid": 0,
+        "invalidMask": "750ffcf9018e0498c4330184bf75ad69780bcf534b0224bef2150685e22edb91"
+      },
+      "cutoutTemplate": {
+        "file": "candid3371321755315015006_ref.fits.gz",
+        "gzipSha256": "4d310fac266acca9e15c66efbc4b2cc305617ca8b978e7424cc43f8967aebcc3",
+        "fitsSha256": "6c17099aa14019915ed390cfc5d01ec38d945d8d3a6c58cab74b86365e260c26",
+        "pixelsSha256": "a167ed80291c322efacd82650bd76a366a7448ade819219d610e336fd356f680",
+        "invalid": 0,
+        "invalidMask": "750ffcf9018e0498c4330184bf75ad69780bcf534b0224bef2150685e22edb91"
+      },
+      "cutoutDifference": {
+        "file": "candid3371321755315015006_pid3371321755315_targ_scimref.fits.gz",
+        "gzipSha256": "74247be12665e0595e3716d989f57f68572227ad41071d8bfa1f263b72f85fb2",
+        "fitsSha256": "3579fec3306ee914b18770cc4d0bb0b7c8937ab5262062cfefe0e1c51a862bb0",
+        "pixelsSha256": "ae07b3ead9c3f082e33d09f9508c63c9c88a069d8202a3b8f5c13a4b7d966bba",
+        "invalid": 0,
+        "invalidMask": "750ffcf9018e0498c4330184bf75ad69780bcf534b0224bef2150685e22edb91"
+      }
+    }
+  }
+]
