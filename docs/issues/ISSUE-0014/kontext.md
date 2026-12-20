@@ -26,12 +26,23 @@ Python split stdout with `data, _, status = result.stdout.rpartition(b'\n')` and
 
 The [ZTF releases](https://www.ztf.caltech.edu/ztf-public-releases.html), [ALeRCE service and client](https://alerce.readthedocs.io/en/latest/apis.html) and service schemas establish access methods. I could not verify terms covering local retention of this broker packet and derived previews. [IRSA terms](https://irsa.ipac.caltech.edu/data_use_terms.html) describe IRSA holdings. No matching IRSA product or licence for this packet was established. Redistribution and screenshot rights remain separate. No packet, image, default latest or nightly archive was fetched. No native arrays or digests have been qualified.
 
+On 2026-12-20 UTC the [IRSA metadata API](https://irsa.ipac.caltech.edu/docs/program_interface/ztf_api.html) was checked on `irsa.ipac.caltech.edu` with the curl invocation above. A full-column request for March 22 returned one row. Repeating it timed out with curl exit 28 and no bytes. The two narrower queries below succeeded. For `/ibe/search/ztf/products/sci`, the first narrow request used `POS=149.9287041,0.4184451`, `WHERE=obsjd%3E2461121.81625+AND+obsjd%3C2461121.81628` and `COLUMNS=field,ccdid,qid,filtercode,obsdate,obsjd,filefracday,imgtypecode`. At 14:56:28 UTC it returned HTTP 200, 1,150 bytes and SHA-256 `25465abc122ce942aac121f30c095e52f98b65bf5cf9dece69ee984bb8cb6b6f`. One row gave field 417, CCD 14, quadrant 2, filter zg, obsjd 2461121.816261600, filefracday 20260322316250 and imgtype o.
+
+The second narrow request used the same path and columns with `POS=149.9286519,0.4184419` and `WHERE=obsjd%3E2461125.82175+AND+obsjd%3C2461125.82177`. At 14:57:25 UTC it returned HTTP 200, 1,180 bytes and SHA-256 `f222f23bb02cd2b5059abf004c13137506d9ebaaf9005eb2ff8eaca9928615e3`. One row gave field 417, CCD 14, quadrant 2, filter zg, obsjd 2461125.821759300, filefracday 20260326321759 and imgtype o. These exposure rows do not independently bind either detection to a packet.
+
+Adding `--head` returned HTTP 404 for both quadrant archives.
+
+- `/ibe/data/ztf/products/sci/2026/0322/316250/ztf_20260322316250_000417_zg_c14_o_q2_alerts.tar.gz`
+- `/ibe/data/ztf/products/sci/2026/0326/321759/ztf_20260326321759_000417_zg_c14_o_q2_alerts.tar.gz`
+
+HEAD requests for the corresponding `sciimg.fits` paths returned HTTP 200 with Content-Length 37872000 and curl exit 63 under the cap. A March 22 `diffimlog.txt` HEAD returned HTTP 200. The [release guide section 8.a](https://irsa.ipac.caltech.edu/data/ZTF/docs/releases/dr24/ztf_release_notes_dr24.pdf#page=9) supplied naming conventions only. No image data or product bodies were fetched. These results do not establish coverage, native binding or permission for local retention and derived previews of the ALeRCE packet. The existing blocker and prerequisites remain unchanged and 0015 remains in backlog.
+
 ## Deferred
 
 None.
 
 ## Stand
 
-Blocked. The evidence review on qualification-r1/ closed with no high or critical findings. Q1 retained the three prerequisites in the source contract and this note. Q2 records the command and exact ID comparison above. The metadata and schemas do not establish native binding or permission for local retention and derived previews. Before a packet probe, confirm current coverage for this exact detection, the endpoint and those terms. A separately keyed permitted native trio is also acceptable. Check both identifiers and three kinds, verify orientation, masks and native pixels, then record the bindings. Keep 0015 in backlog.
+Blocked. Both exposure rows agree with the March observations. The IRSA alert archive HEAD requests returned 404. The six local previews still lack an independent packet. The ALeRCE endpoint and metadata do not establish permission for retention and derived previews. Verify coverage, endpoint and terms for a keyed packet before probing. An independently permitted native trio is also acceptable. Check both identifiers, three kinds, orientation, masks and native pixels. Keep ISSUE-0015 in backlog. No other issue is ready. ISSUE-0006 and ISSUE-0024 await acceptance.
 
-Documentation only. Local link and anchor checks, file budgets and git diff --check passed. No CI workflows or project tests read the changed documents. No build or browser rerun. Next independent task is ISSUE-0012.
+The IRSA evidence review on irsa-r1/ closed without blockers. I1 added both exact paths. Documentation only on de119bc. Checked the recorded digests and paths, local links, file size and git diff --check. No local build or browser rerun for this note. The preceding full verification passed on [GitHub Actions](https://github.com/Saturas90/ReplayTheSky/actions/runs/50643054606).
