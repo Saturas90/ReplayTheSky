@@ -1305,9 +1305,15 @@ async function eventReview(page, width, origin, dir) {
   }
   const entry = page.locator('.event-entry')
   const base = { ...sample, version: '1', body: 'EP260321a: ' + sample.body }
-  await importFile(page, base)
+  // The workspace publishes the file before loading the pinned event list.
+  const [published] = await Promise.all([
+    page.waitForResponse(origin + '/api/import'),
+    importFile(page, base),
+  ])
+  assert.equal(published.status(), 201)
   await expect(entry).toHaveCount(1)
   const start = await read('?name=ZTFtest')
+  assert.equal(page.url(), origin + '/#revision=' + start.revision)
   assert.deepEqual(start.eventIndex.visible, [])
   assert.equal(start.visit.changes.length, 1)
   assert.equal(start.visit.previousRevision, null)
