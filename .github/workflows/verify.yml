@@ -1,0 +1,53 @@
+name: Verify
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+        env:
+          # Keep the committed LF endings for Prettier on Windows.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.x'
+          check-latest: true
+          package-manager-cache: false
+
+      - name: Check the npm script policy
+        run: |
+          $strict = npm config get strict-allow-scripts
+          if ($LASTEXITCODE -ne 0 -or $strict -cne 'true') {
+            throw 'npm must enforce strict-allow-scripts'
+          }
+
+      - run: npm ci
+
+      - name: Install Rust with rustfmt and Clippy
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --component rustfmt --component clippy --no-self-update
+
+      - run: cargo fetch --locked
+        working-directory: crates/replay-evidence
+
+      - name: Install Chromium
+        run: .\node_modules\.bin\playwright.cmd install chromium
+
+      - name: Run offline checks and browser tests
+        env:
+          CARGO_NET_OFFLINE: 'true'
+          NPM_CONFIG_OFFLINE: 'true'
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: npm run verify
