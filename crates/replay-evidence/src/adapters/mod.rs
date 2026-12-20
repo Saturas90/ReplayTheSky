@@ -4,6 +4,7 @@ pub mod case_a;
 pub mod circulars;
 pub mod fink;
 mod frozen;
+mod https;
 mod json;
 pub mod sqlite;
 

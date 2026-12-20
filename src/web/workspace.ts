@@ -2,6 +2,7 @@ import './workspace.css'
 import './workspace-assessment.css'
 import { el, link, utc, fold, coordinates, decimal, request, routeTo } from './workspace-dom'
 import { lookup, lookupKey, readLookup, type Saved, type Target } from './workspace-fink'
+import { gcnPanel, type Gcn, type GcnCommand } from './workspace-gcn'
 import { casesAt, caseRoute, savedCaseLink, type Assessment } from './workspace-assessment'
 
 export type Span = { field: string; role: string; start: number; end: number; text: string }
@@ -118,6 +119,7 @@ const view = document.querySelector<HTMLElement>('#view')!
 const error = document.querySelector<HTMLElement>('#error')!
 const status = document.querySelector<HTMLElement>('#status')!
 const events = document.querySelector<HTMLAnchorElement>('#events')!
+const gcn = document.querySelector<HTMLAnchorElement>('#gcn-link')!
 const picker = document.querySelector<HTMLInputElement>('#file')!
 const open = document.querySelector<HTMLButtonElement>('#import')!
 const empty = document.querySelector<HTMLTemplateElement>('#empty')!
@@ -736,10 +738,96 @@ function render(
 
 function enableImport() {
   open.disabled = !token || writing
-  for (const button of view.querySelectorAll<HTMLButtonElement>('#lookup button[data-write]'))
+  for (const button of view.querySelectorAll<HTMLButtonElement>('button[data-write]'))
     button.disabled = open.disabled
   const choose = document.querySelector<HTMLButtonElement>('#choose')
   if (choose) choose.disabled = open.disabled
+}
+
+function showGcn(data: Gcn, signal: AbortSignal, returnTo?: string) {
+  const panel = gcnPanel(data, signal, (command) => void requestGcn(command))
+  view.replaceChildren(panel)
+  const saved = panel.querySelector<HTMLAnchorElement>('.gcn-top a')
+  if (saved && saved.hash === returnTo) {
+    saved.focus({ preventScroll: true })
+    saved.scrollIntoView({ block: 'nearest' })
+    return
+  }
+  const heading = panel.querySelector('h1')!
+  heading.tabIndex = -1
+  heading.focus({ preventScroll: true })
+  window.scrollTo(0, 0)
+}
+
+async function requestGcn(command: GcnCommand) {
+  if (writing || !token || location.hash !== '#gcn') return
+  const current = generation
+  let notice = ''
+  writing = true
+  enableImport()
+  error.textContent = ''
+  status.textContent = 'Requesting Circulars… You can reopen GCN to check saved progress.'
+  window.scrollTo(0, 0)
+  try {
+    const response = await fetch('/api/gcn', {
+      ...request,
+      method: 'POST',
+      headers: { 'X-Import-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...command, retain: true }),
+    })
+    if (current !== generation) return
+    if (response.status === 403) {
+      error.textContent = 'Session expired. Reload the workspace to continue.'
+      return
+    }
+    if (response.status === 409) {
+      error.textContent =
+        'Another import may be active or the saved action changed. Reload to check progress.'
+      return
+    }
+    if (response.status === 422) {
+      const { error: code, trackingLimit } = await response.json()
+      if (current !== generation) return
+      if (code !== 'EvaluationTooLarge') throw Error()
+      error.textContent = 'This action exceeds local GCN capacity. Check saved progress before retrying.'
+      if (
+        typeof command.operation === 'object' &&
+        'import' in command.operation &&
+        Number.isSafeInteger(trackingLimit) &&
+        trackingLimit > 0
+      )
+        error.textContent +=
+          ' The workspace can track up to ' +
+          trackingLimit +
+          ' Circular numbers. Try fewer new numbers or select one you already track.'
+      return
+    }
+    if (!response.ok) throw Error()
+    const data: Gcn = await response.json()
+    if (current !== generation) return
+    if (!data.snapshot || data.mode !== command.mode) throw Error()
+    if (
+      typeof command.operation === 'object' &&
+      'resume' in command.operation &&
+      command.operation.resume === data.snapshot.run.id &&
+      data.snapshot.run.progress === 'complete'
+    )
+      notice = 'No pending requests found. Showing the last saved action.'
+    currentView?.abort()
+    currentView = new AbortController()
+    showGcn(data, currentView.signal)
+  } catch {
+    if (current === generation)
+      error.textContent =
+        'Import could not be confirmed. Reload to check saved progress before retrying.'
+  } finally {
+    if (current === generation) status.textContent = notice
+    writing = false
+    // Back may have loaded a checkpoint before this action finished. Only
+    // the operational tab can read fresh progress, never a pinned event.
+    if (current !== generation && location.hash === '#gcn') await load()
+    else enableImport()
+  }
 }
 
 async function load(message = '') {
@@ -755,6 +843,29 @@ async function load(message = '') {
   error.textContent = ''
   status.textContent = 'Opening events…'
   const fragment = location.hash
+  const importing = fragment === '#gcn'
+  const selectedTab = importing ? gcn : events
+  const otherTab = importing ? events : gcn
+  otherTab.removeAttribute('aria-current')
+  selectedTab.setAttribute('aria-current', 'page')
+  if (importing) {
+    status.textContent = 'Opening saved GCN progress…'
+    try {
+      const response = await fetch('/api/gcn/progress', { ...request, signal: controller.signal })
+      if (!response.ok) throw Error()
+      const data: Gcn = await response.json()
+      if (current !== generation) return
+      showGcn(data, controller.signal, history.state?.gcnReturn)
+      token = response.headers.get('x-import-token') ?? ''
+      enableImport()
+    } catch {
+      if (current !== generation) return
+      error.textContent = 'Saved GCN progress unavailable. Check the workspace and local evidence.'
+      view.replaceChildren(link('Open latest events', '/'))
+    }
+    status.textContent = ''
+    return
+  }
   let unavailable = Boolean(fragment)
   const parsed =
     /^#revision=([0-9a-f]{32})&report=([0-9a-f]{64})(?:&source=(discussion|withdrawal|[0-9]{1,3})|&fink=(latest|[0-9a-f]{32})(?:&(d|row)=(\d{1,5})&candid=(\d{1,128}))?)?$/.exec(
@@ -937,6 +1048,10 @@ async function upload(file: File) {
     if (current !== generation) return
     if (result.status === 403) {
       error.textContent = 'Session expired. Reload the workspace before importing.'
+      return
+    }
+    if (result.status === 409) {
+      error.textContent = 'An import is already in progress. Try again when it finishes.'
       return
     }
     const data: { revision: string; number: string; error: string } = await result.json()

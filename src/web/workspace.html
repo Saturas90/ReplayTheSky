@@ -20,9 +20,12 @@
         </svg>
         ReplayTheSky
       </div>
-      <nav aria-label="Workspace"><a id="events" href="/" aria-current="page">Events</a></nav>
+      <nav aria-label="Workspace">
+        <a id="events" href="/" aria-current="page">Events</a>
+        <a id="gcn-link" href="#gcn">GCN</a>
+      </nav>
       <span class="local">Local workspace</span>
-      <button id="import" disabled>
+      <button id="import" title="Import a local JSON file" disabled>
         <svg aria-hidden="true" viewBox="0 0 24 24">
           <path d="M12 15V3m-5 5 5-5 5 5M4 13v7h16v-7" />
         </svg>
@@ -65,6 +68,7 @@
         </p>
         <button id="choose">Choose JSON file</button>
         <small>Up to 5 MiB · Files are stored on this device</small>
+        <a href="#gcn">Import by GCN number or archive</a>
       </section>
     </template>
   </body>

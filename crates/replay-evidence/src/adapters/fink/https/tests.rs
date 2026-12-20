@@ -1,5 +1,6 @@
 use super::*;
 use crate::core::lookup::{Circle, ObjectId};
+use crate::{adapters::https::permitted, app::MAX_DATA_BYTES};
 use http::Response as Wire;
 
 fn receive(builder: http::response::Builder, bytes: Vec<u8>, conditional: bool) -> Reply {

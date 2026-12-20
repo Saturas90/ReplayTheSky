@@ -3,9 +3,10 @@ use crate::app::{Profile, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::path::Path;
 
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("001-capture.sql"),
     include_str!("002-publication.sql"),
+    include_str!("003-gcn.sql"),
 ];
 pub(super) const CURRENT: usize = MIGRATIONS.len();
 

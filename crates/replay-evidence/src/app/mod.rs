@@ -1,6 +1,7 @@
 //! The storage boundary for one local dataset. Only the application owns the
 //! choice of extractor, rules and parameters. Operation IDs are stable across
 //! retries of one capture, but a fresh delivery always gets a new ID.
+pub mod gcn;
 pub mod sync;
 
 use crate::core::{Delivery, Request, UtcTime};
@@ -8,6 +9,11 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub const MAX_DATA_BYTES: usize = 5 * 1024 * 1024;
+pub(crate) const MAX_ID: usize = 128;
+
+pub(crate) fn bounded_decimal_id(text: &str) -> bool {
+    !text.is_empty() && text.len() <= MAX_ID && text.bytes().all(|b| b.is_ascii_digit())
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
@@ -117,7 +123,7 @@ pub struct Profile {
 
 /// Only these bounded codes cross the diagnostic boundary. Parser messages can
 /// contain raw text, identifiers, private paths or credentials.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Rejection {
     InvalidEvidence,
     InvalidCircularId,
@@ -131,6 +137,7 @@ pub enum Rejection {
     Empty,
     TooLarge,
     WrongIdentity,
+    WrongVersion,
     UnsupportedFormat,
 }
 

@@ -8,6 +8,7 @@ import { createConnection } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
 import { workspace } from '../../../scripts/workspace.mjs'
 
 const limit = 5 * 1024 * 1024
@@ -37,7 +38,7 @@ async function importFile(page, data) {
 
 async function start(dir, port = '0', scripted = false) {
   const child = workspace(process.env.CARGO_TARGET_DIR ?? 'target', [
-    scripted ? '--test-fink' : '--test-store',
+    scripted === 'gcn' ? '--test-gcn' : scripted ? '--test-fink' : '--test-store',
     dir,
     port,
   ])
@@ -76,6 +77,15 @@ async function boundaries({ origin, port }) {
   const size = 'Content-Length: 2'
   const valid = [host, from, auth, json, size]
   for (const [status, target, headers, method = 'POST'] of [
+    [403, '/api/gcn', [host, auth, json, size]],
+    [403, '/api/gcn', [host, from, json, size]],
+    [403, '/api/gcn', [...valid, 'Sec-Fetch-Site: same-site']],
+    [403, '/api/gcn', [...valid, auth]],
+    [405, '/api/gcn', [host], 'GET'],
+    [404, '/api/gcn?url=https://invalid.example/', valid],
+    [413, '/api/gcn', [host, from, auth, json, 'Content-Length: 2049']],
+    [403, '/api/gcn/progress', [host, 'Origin: null'], 'GET'],
+    [405, '/api/gcn/progress', valid],
     [403, '/api/fink', [host, auth, json, size]],
     [403, '/api/fink', [host, from, json, size]],
     [403, '/api/fink', [...valid, 'Sec-Fetch-Site: same-site']],
@@ -912,6 +922,302 @@ async function disputedRows(page) {
   await expect(page.locator('#passage blockquote')).toContainText('9 arcsec')
 }
 
+const localPosition = 'EP261018d: EP/FXT RA 203.127 deg, Dec +30.118 deg (J2000), radius 12 arcsec'
+const remotePosition = 'EP261019a: EP/FXT RA 119.7105 deg, Dec +29.6034 deg (J2000), radius 17 arcsec'
+
+async function checkPassage(page, number, passage) {
+  await expect(page.getByText('GCN Circular ' + number + ' · Current')).toBeVisible()
+  await expect(page.getByRole('blockquote').filter({ hasText: passage })).toHaveText(passage)
+  await expect(
+    page.getByText('body · UTF-8 bytes [0, ' + Buffer.byteLength(passage) + ')'),
+  ).toBeVisible()
+  await expect(page.locator('body')).not.toContainText('EP260321a')
+}
+
+async function pinPassage(page, name, number, passage) {
+  await page.locator('.event-entry').filter({ hasText: name }).click()
+  await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+  const event = page.url()
+  assert.match(event, /#revision=[a-f0-9]{32}&event=[a-f0-9]{64}$/)
+  await page
+    .locator('.lineage .citation')
+    .filter({ hasText: 'GCN ' + number })
+    .click()
+  await checkPassage(page, number, passage)
+  const report = page.url()
+  assert.match(report, /#revision=[a-f0-9]{32}&report=[a-f0-9]{64}$/)
+  assert.equal(report.split('&report=')[0], event.split('&event=')[0])
+  return { name, number, passage, event, report }
+}
+
+async function gcnImport(page, width, origin) {
+  const api = origin + '/api/gcn'
+  const progress = api + '/progress'
+  const initial = await fetch(progress)
+  const token = initial.headers.get('x-import-token')
+  assert.ok(token)
+  assert.deepEqual(await initial.json(), { mode: 'synthetic', snapshot: null })
+  const command = { mode: 'synthetic', retain: true, operation: { import: ['782'] } }
+  for (const body of [
+    { ...command, mode: 'live' },
+    { ...command, retain: false },
+    { ...command, url: 'https://invalid.example/' },
+    { ...command, operation: { import: ['1', '2?token=hidden'] } },
+    { ...command, operation: { import: [782] } },
+    { ...command, operation: { import: Array(11).fill('1') } },
+    { ...command, operation: { import: [] } },
+    { ...command, operation: { discover: { page: 9 } } },
+    [command.mode, command.retain, command.operation],
+  ]) {
+    const response = await fetch(api, {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Import-Token': token },
+      body: JSON.stringify(body),
+    })
+    assert.equal(response.status, 400)
+    assert.equal(response.headers.has('x-import-token'), false)
+    assert.equal(await response.text(), '')
+  }
+  const posts = []
+  page.on('request', (request) => {
+    if (request.url() === api) posts.push(request.postDataJSON())
+  })
+  const check = button(page, 'Check archive')
+  await expect(page.getByRole('heading', { name: 'No events yet' })).toBeVisible()
+  const gcn = page.getByRole('link', { name: 'GCN', exact: true })
+  const box = await gcn.boundingBox()
+  assert.ok(box.width >= 44 && box.height >= 44)
+  if (width === 1280) {
+    await page.route(
+      progress,
+      (route) =>
+        route.fulfill({
+          json: { mode: 'live', snapshot: null },
+          headers: { 'X-Import-Token': token },
+        }),
+      { times: 1 },
+    )
+    await page.getByRole('link', { name: 'Import by GCN number or archive' }).click()
+    await expect(page.getByRole('checkbox')).not.toBeChecked()
+    await expect(page.locator('.gcn')).toContainText('gcn.nasa.gov')
+    await check.click()
+    assert.equal(await page.getByRole('checkbox').evaluate((node) => node.validity.valueMissing), true)
+    await page.reload()
+  } else await page.getByRole('link', { name: 'GCN', exact: true }).click()
+  await expect(page.getByText('No GCN requests yet')).toBeVisible()
+  await expect(page.getByText(/Synthetic data/)).toBeVisible()
+  await screenshot(page, 'gcn-empty', width, '0012')
+  const input = page.getByLabel('Circular numbers')
+  await input.fill('007, ../1')
+  await button(page, 'Fetch numbers').click()
+  assert.equal(await input.evaluate((node) => node.validity.customError), true)
+  assert.deepEqual(posts, [])
+  assert.equal((await (await fetch(progress)).json()).snapshot, null)
+  await importFile(page, {
+    circularId: '711',
+    subject: 'Synthetic local observation',
+    format: 'text/plain',
+    body: localPosition + '.',
+  })
+  await expect(page.locator('.rows li')).toHaveCount(1)
+  const local = await pinPassage(page, 'EP261018d', '711', localPosition)
+  await gcn.click()
+  await input.fill('782, 002')
+  await button(page, 'Fetch numbers').click()
+  await expect(page.getByRole('heading', { name: 'Partial results' })).toBeVisible()
+  await expect(page.locator('.gcn-status')).toContainText('1 report with gaps')
+  await expect(page.locator('.gcn-problems')).toContainText('GCN 782 · v1 · Wrong version returned')
+  assert.deepEqual(posts, [{ ...command, operation: { import: ['782', '002'] } }])
+  const { snapshot } = await (await fetch(progress)).json()
+  assert.deepEqual(snapshot.pending, [{ number: '782', version: '1' }])
+  assert.equal(snapshot.lastSuccessAt, null)
+  assert.equal(JSON.stringify(snapshot).includes('validator'), false)
+  await screenshot(page, 'gcn-partial', width, '0012')
+  await page.getByRole('link', { name: /Open saved events/ }).click()
+  await expect(page.locator('.rows li')).toHaveCount(3)
+  await expect(page.locator('.event-entry')).toHaveCount(2)
+  await expect(page.locator('.rows')).toContainText('GCN 002')
+  await expect(page.getByRole('link', { name: /GCN 782.*Version 2/ })).toBeVisible()
+  const pin = page.url()
+  const remote = await pinPassage(page, 'EP261019a', '002', remotePosition)
+  assert.notEqual(local.event.split('&event=')[1], remote.event.split('&event=')[1])
+  return { pin, details: [local, remote], run: snapshot.run.id, posts }
+}
+
+async function resumeAcrossBack(page, origin) {
+  const api = origin + '/api/gcn'
+  const release = Promise.withResolvers()
+  const hold = async (route) => {
+    await release.promise
+    await route.continue()
+  }
+  const saved = page.getByRole('link', { name: /Open saved events/ })
+  const resume = button(page, 'Resume')
+  async function navigate() {
+    await Promise.all([page.waitForRequest(api, { timeout: 4000 }), resume.click({ timeout: 4000 })])
+    await saved.press('Enter', { timeout: 4000 })
+    await expect(page.locator('.rows li')).toHaveCount(3)
+    await page.goBack({ timeout: 4000 })
+    await expect(saved).toBeFocused()
+    await expect(resume).toBeDisabled()
+    release.resolve()
+    await expect(page.getByText('Action complete')).toBeVisible()
+  }
+  let deadline
+  try {
+    const timeout = new Promise((_, reject) => {
+      deadline = setTimeout(() => reject(Error('Timed out testing GCN navigation during resume')), 15000)
+    })
+    await Promise.race([page.route(api, hold, { times: 1 }).then(navigate), timeout])
+  } finally {
+    release.resolve()
+    clearTimeout(deadline)
+    await page.unroute(api, hold)
+  }
+}
+
+async function gcnResume(page, width, origin, dir, { pin, details, run, posts }) {
+  const progress = origin + '/api/gcn/progress'
+  const read = async () => (await (await fetch(progress)).json()).snapshot
+  for (const { event, name, report, number, passage } of details) {
+    await page.goto(event)
+    await expect(page.getByRole('heading', { name, exact: true })).toBeVisible()
+    assert.equal(page.url(), event)
+    await page.goto(report)
+    await page.reload()
+    await checkPassage(page, number, passage)
+    assert.equal(page.url(), report)
+  }
+  await page.goto(origin + '/#gcn')
+  await page.reload()
+  await expect(page.locator('.gcn-problems')).toContainText('Wrong version')
+  assert.equal((await read()).run.id, run)
+  assert.equal(posts.length, 1)
+  const resume = button(page, 'Resume')
+  await resumeAcrossBack(page, origin)
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts[1].operation, { resume: run })
+  const restored = await read()
+  assert.equal(restored.gapCount, 0)
+  assert.equal(restored.run.attempts.length, 1)
+  assert.deepEqual(restored.run.attempts[0].request, { circular: { number: '782', version: '1' } })
+  await expect(page.locator('.gcn-time')).toContainText('Under 1 h old')
+  if (width === 1280) {
+    const token = (await fetch(progress)).headers.get('x-import-token')
+    const stale = await fetch(origin + '/api/gcn', {
+      method: 'POST',
+      headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Import-Token': token },
+      body: JSON.stringify({ mode: 'synthetic', retain: true, operation: { resume: run } }),
+    })
+    assert.equal(stale.status, 409)
+    assert.equal((await read()).run.id, restored.run.id)
+    // Lose the recovered historical file while its last successful check
+    // still looks complete. Only the explicit recheck may repair this pin.
+    const missing = restored.run.attempts[0].sha256
+    assert.match(missing, /^[a-f0-9]{64}$/)
+    await unlink(join(dir, 'blobs', missing))
+    await page.getByRole('link', { name: /Open saved events/ }).click()
+    await expect(page.getByRole('alert')).toContainText('Revision unavailable')
+    await page.getByRole('link', { name: 'GCN', exact: true }).click()
+    await page.getByText('Check for missing reports').click()
+    assert.equal((await read()).run.id, restored.run.id)
+    await resume.click()
+    await expect(page.locator('.gcn-report')).toContainText('1 repeated')
+    const repaired = await read()
+    assert.equal(repaired.run.attempts[0].sha256, missing)
+    assert.equal(repaired.run.attempts[0].revalidatedFrom, null)
+    await page.getByRole('link', { name: /Open saved events/ }).click()
+    await expect(page.locator('.rows li')).toHaveCount(4)
+    await page.goBack()
+  }
+  await button(page, 'Check archive').click()
+  await expect(page.getByText('Resume to confirm both pages are stable.')).toBeVisible()
+  assert.equal((await read()).lastComplete, null)
+  await resume.click()
+  await expect(page.getByText('Both pages confirmed.')).toBeVisible()
+  const complete = await read()
+  assert.equal(complete.lastComplete.numbers.length, 10)
+  assert.deepEqual(
+    complete.run.attempts.slice(0, 2).map((item) => item.request.archive),
+    ['first', 'second'],
+  )
+  assert.ok(complete.run.attempts.slice(0, 2).every((item) => item.revalidatedFrom))
+  await expect(page.locator('.gcn-time')).toContainText('782, 002, 51, 913, 118')
+  await screenshot(page, 'gcn-window', width, '0012')
+  if (width === 1280) {
+    const threshold = Date.parse(complete.lastComplete.checkedAt) + 24 * 3600000
+    await page.clock.install({ time: new Date(threshold - 30000) })
+    await page.reload()
+    await expect(page.locator('.gcn-time')).toContainText('23 h old')
+    await page.clock.fastForward(31000)
+    await expect(page.locator('.gcn-time')).toContainText('Out of date · 24 h old')
+    await page.getByLabel('Freshness warning').selectOption('48')
+    await expect(page.locator('.gcn-time')).not.toContainText('Out of date')
+    assert.equal((await read()).run.id, complete.run.id)
+  }
+  await page.getByRole('link', { name: /Open saved events/ }).click()
+  await expect(page.locator('.rows li')).toHaveCount(12)
+  await expect(page.getByRole('link', { name: /GCN 782.*Version 1.*Earlier/ })).toBeVisible()
+  await page.goBack()
+  await page.getByLabel('Circular numbers').fill('403, 009')
+  await button(page, 'Fetch numbers').click()
+  await expect(page.getByText('Import stopped')).toBeVisible()
+  await expect(page.locator('.gcn-problems')).toContainText('Access denied')
+  const stopped = await read()
+  assert.equal(stopped.run.attempts.length, 1)
+  assert.deepEqual(stopped.lastComplete, complete.lastComplete)
+  const count = posts.length
+  const requests = []
+  page.on('request', (request) => requests.push(request.url()))
+  await page.goto(pin)
+  await expect(page.locator('.rows li')).toHaveCount(3)
+  await page.reload()
+  await expect(page.locator('.rows li')).toHaveCount(3)
+  await expect(page.locator('body')).not.toContainText('Access denied')
+  assert.equal(requests.includes(progress), false)
+  assert.equal(posts.length, count)
+  assert.equal((await read()).run.id, stopped.run.id)
+  await page.getByRole('link', { name: 'GCN', exact: true }).click()
+  await page.getByLabel('Circular numbers').fill('429')
+  await button(page, 'Fetch numbers').click()
+  await expect(page.getByText('Retry deferred')).toBeVisible()
+  const delayed = await read()
+  await expect(page.locator('.gcn-report')).toContainText(
+    'Retry from ' + delayed.retryAt.replace('T', ' ').replace('Z', ' UTC'),
+  )
+  const response = page.waitForResponse((r) => r.url() === origin + '/api/gcn')
+  await resume.click()
+  await response
+  assert.equal((await read()).run.id, delayed.run.id)
+
+  // Seed the tracked set in the disposable store instead of submitting
+  // hundreds of batches. Keep the saved action and its cooldown intact.
+  const db = new DatabaseSync(join(dir, 'evidence.sqlite3'))
+  try {
+    const row = db.prepare('SELECT data FROM gcn_checkpoint WHERE singleton=1').get()
+    const state = JSON.parse(Buffer.from(row.data).toString())
+    while (state.tracked.length < 4096) state.tracked.push(String(100000 + state.tracked.length))
+    const data = Buffer.from(JSON.stringify(state))
+    db.prepare('UPDATE gcn_checkpoint SET data=?, sha256=? WHERE singleton=1').run(
+      data,
+      createHash('sha256').update(data).digest('hex'),
+    )
+  } finally {
+    db.close()
+  }
+  await page.reload()
+  await expect(page.locator('.gcn-status')).toContainText('4096 tracked')
+  await page.getByLabel('Circular numbers').fill('64422')
+  const full = page.waitForResponse(origin + '/api/gcn', { timeout: 5000 })
+  await button(page, 'Fetch numbers').click()
+  const rejected = await full
+  assert.equal(rejected.status(), 422)
+  assert.equal(await rejected.headerValue('x-import-token'), null)
+  await expect(page.getByRole('alert')).toContainText('4096')
+  await expect(page.getByRole('alert')).toContainText(/already track/)
+  assert.equal((await read()).run.id, delayed.run.id)
+}
+
 async function exercise(browser, width, height, comparison = false, scripted = false) {
   const dir = await mkdtemp(join(tmpdir(), 'replay-workspace-'))
   let server
@@ -940,6 +1246,19 @@ async function exercise(browser, width, height, comparison = false, scripted = f
     const page = await context.newPage()
     page.on('pageerror', () => errors.push('Page error'))
     await page.goto(origin)
+    if (scripted === 'gcn') {
+      page.setDefaultTimeout(5000)
+      const state = await gcnImport(page, width, origin)
+      await server.stop()
+      server = undefined
+      server = await start(dir, port, 'gcn')
+      await gcnResume(page, width, origin, dir, state)
+      assert.deepEqual(errors, [])
+      console.log(
+        'Passed GCN selection, restart, archive confirmation and pins at ' + width + '×' + height,
+      )
+      return
+    }
     if (scripted === 'variants') {
       await disputedRows(page)
       assert.deepEqual(errors, [])
@@ -1126,6 +1445,8 @@ async function exercise(browser, width, height, comparison = false, scripted = f
 await oversizedRestart()
 const browser = await chromium.launch()
 try {
+  await exercise(browser, 1280, 800, false, 'gcn')
+  await exercise(browser, 390, 844, false, 'gcn')
   await exercise(browser, 1280, 800, false, 'variants')
   await exercise(browser, 390, 844, false, 'variants')
   await exercise(browser, 1280, 800, false, true)

@@ -12,6 +12,7 @@ pub enum Provider {
     Live,
     Offline,
     Test(Mutex<Script>),
+    TestGcn,
 }
 
 impl Provider {
@@ -88,7 +89,7 @@ impl Workspace {
         // Both the store guard and its SQL read have ended before networking.
         let result = match &self.provider {
             Provider::Live => operation.execute(&mut journal, &mut FinkHttps)?,
-            Provider::Offline => return Err(StoreError::InvalidOperation),
+            Provider::Offline | Provider::TestGcn => return Err(StoreError::InvalidOperation),
             Provider::Test(script) => {
                 let mut script = script
                     .try_lock()

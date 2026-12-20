@@ -21,13 +21,17 @@ fn string(raw: &str, max: usize, error: Rejection) -> Result<String, Rejection> 
 }
 
 pub(super) fn decode(delivery: &Delivery<'_>) -> Result<Publication, Rejection> {
-    if delivery.bytes.len() > MAX_DATA_BYTES {
-        return Err(Rejection::TooLarge);
-    }
     let Request::Circular(expected) = &delivery.request else {
         return Err(Rejection::WrongIdentity);
     };
-    let raw = std::str::from_utf8(delivery.bytes).map_err(|_| Rejection::InvalidEvidence)?;
+    document(delivery.bytes, expected)
+}
+
+pub(super) fn document(bytes: &[u8], expected: &str) -> Result<Publication, Rejection> {
+    if bytes.len() > MAX_DATA_BYTES {
+        return Err(Rejection::TooLarge);
+    }
+    let raw = std::str::from_utf8(bytes).map_err(|_| Rejection::InvalidEvidence)?;
     let fields = object(raw)?;
     let mut report = Publication::default();
     let mut extra_budget = 16_384;
@@ -84,7 +88,7 @@ pub(super) fn decode(delivery: &Delivery<'_>) -> Result<Publication, Rejection> 
     if report.number.is_empty() {
         return Err(Rejection::InvalidCircularId);
     }
-    if expected != LOCAL_FILE && expected != &report.number {
+    if expected != LOCAL_FILE && expected != report.number {
         return Err(Rejection::WrongIdentity);
     }
     if report

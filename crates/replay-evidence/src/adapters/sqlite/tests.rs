@@ -399,6 +399,121 @@ fn shared_attribution_stays_bounded_for_many_localizations() -> TestResult {
 }
 
 #[test]
+fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> TestResult {
+    use crate::app::gcn;
+    struct Provider(UtcTime);
+    impl gcn::Transport for Provider {
+        fn now(&self) -> UtcTime {
+            self.0
+        }
+        fn mode(&self) -> gcn::Mode {
+            gcn::Mode::Synthetic
+        }
+        fn fetch(&mut self, _: gcn::Fetch<'_>) -> gcn::Reply {
+            assert!(
+                std::env::var_os(CRASH).is_some(),
+                "reissued a captured request"
+            );
+            gcn::Reply::Data {
+                bytes: if std::env::var(CRASH).as_deref() == Ok("gcn-after-published") {
+                    br#"{"circularId":732}"#.to_vec()
+                } else {
+                    br#"{"circularId":732,"version":1}"#.to_vec()
+                },
+                validator: None,
+            }
+        }
+    }
+    let at = "2026-03-22T01:00:00Z".parse()?;
+    if std::env::var_os(CRASH).is_some() {
+        let root = std::env::current_dir()?;
+        assert_eq!(
+            root.parent()
+                .ok_or("missing scratch parent")?
+                .canonicalize()?,
+            std::env::temp_dir().canonicalize()?
+        );
+        assert!(
+            root.file_name()
+                .is_some_and(|p| p.to_string_lossy().starts_with("replay-db-"))
+        );
+        let mut store = SqliteStore::open(".", Circulars)?;
+        store.import_gcn(gcn::Action::Import(vec!["732".into()]), &mut Provider(at))?;
+        panic!("child missed the requested checkpoint");
+    }
+    for stage in ["gcn-first-file", "before-switch", "gcn-after-published"] {
+        with_scratch(|dir| {
+            let blobs = dir.join("blobs");
+            fs::create_dir(&blobs)?;
+            let mut old = SqliteStore {
+                db: schema::open(&dir.join("evidence.sqlite3"), &Circulars::PROFILE, 2)?,
+                dir: blobs,
+                pipeline: Circulars,
+            };
+            let pin = old
+                .import_circular(at, br#"{"circularId":42}"#, None)?
+                .revision
+                .ok_or("missing pin")?;
+            let expected = old.published_run(&pin)?;
+            drop(old);
+            let child=Command::new(std::env::current_exe()?)
+            .args(["--exact","adapters::sqlite::tests::original_circular_pin_survives_upgrade_and_interrupted_remote_capture","--nocapture"])
+            .current_dir(dir).env(CRASH,stage).output()?;
+            assert_eq!(
+                child.status.code(),
+                Some(67),
+                "{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            if stage == "gcn-after-published" {
+                let interrupted = store.gcn_progress()?.ok_or("lost attempt")?;
+                assert_eq!(interrupted.pending_count, 0);
+                assert_eq!(interrupted.run.progress, gcn::Progress::Pending);
+                let hash = interrupted.run.attempts[0]
+                    .sha256
+                    .as_ref()
+                    .ok_or("missing hash")?;
+                fs::remove_file(dir.join("blobs").join(hash))?;
+                let resumed = store.import_gcn(gcn::Action::Resume, &mut Provider(at))?;
+                assert_ne!(resumed.run.progress, gcn::Progress::Complete);
+                assert!(resumed.last_success_at.is_none());
+                assert!(resumed.pending_count > 0);
+                assert_eq!(resumed.pending[0].version(), None);
+                assert_eq!(store.published_run(&pin)?, expected);
+                return Ok(());
+            }
+            assert_eq!(store.latest()?.as_ref(), Some(&pin));
+            assert_eq!(
+                store
+                    .gcn_progress()?
+                    .ok_or("missing pending request")?
+                    .pending_count,
+                1
+            );
+            if stage == "before-switch" {
+                store.resume()?;
+            }
+            for _ in 0..2 {
+                let view = store.import_gcn(
+                    gcn::Action::Resume,
+                    &mut Provider(at + std::time::Duration::from_secs(30)),
+                )?;
+                let new_pin = store.latest()?.ok_or("unpublished capture")?;
+                assert_eq!(view.run.progress, gcn::Progress::Complete);
+                assert_eq!(view.run.revision.as_ref(), Some(&new_pin));
+                assert_eq!(view.run.attempts.len(), 1);
+                assert_eq!(view.run.attempts[0].received_at, at);
+                assert_eq!(store.read(&new_pin, at)?.len(), 2);
+                assert_eq!(store.published_run(&pin)?, expected);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn databases_cross_windows_and_unix_migration_line_endings() -> TestResult {
     for newline in ["\r\n", "\n"] {
         with_scratch(|dir| {

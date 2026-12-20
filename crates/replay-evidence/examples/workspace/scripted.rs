@@ -7,6 +7,106 @@ use replay_evidence::core::{
 };
 use std::io;
 
+#[path = "../../fixtures/gcn_index.rs"]
+mod fixture;
+
+use replay_evidence::adapters::circulars::GcnHttps;
+use replay_evidence::app::gcn;
+
+pub struct Gcn {
+    pub first: bool,
+}
+
+impl gcn::Transport for Gcn {
+    fn mode(&self) -> gcn::Mode {
+        gcn::Mode::Synthetic
+    }
+
+    fn now(&self) -> UtcTime {
+        std::time::SystemTime::now().into()
+    }
+
+    fn fetch(&mut self, job: gcn::Fetch<'_>) -> gcn::Reply {
+        use gcn::{ArchivePage, Request, Validator};
+        let tag = match job.request {
+            Request::Archive(page) => format!(r#""index-{}""#, page.number()),
+            Request::Circular(doc) => format!(
+                r#""{}-{}""#,
+                doc.number(),
+                doc.version().unwrap_or("latest")
+            ),
+        };
+        if matches!(job.validator, Some(Validator::ETag(value)) if value == &tag) {
+            return gcn::Reply::NotModified;
+        }
+        let bytes = match job.request {
+            Request::Archive(ArchivePage::First) => fixture::INDEX.to_owned(),
+            Request::Archive(ArchivePage::Second) => {
+                let mut html = fixture::INDEX
+                    .replace("?page=1", "?page=2")
+                    .replace(
+                        r#" usa-current" aria-label="Page 1" aria-current="true""#,
+                        r#"" aria-label="Page 1" aria-current="false""#,
+                    )
+                    .replace(
+                        r#"" aria-label="Page 2" aria-current="false""#,
+                        r#" usa-current" aria-label="Page 2" aria-current="true""#,
+                    );
+                for id in ["782", "002", "51", "913", "118"] {
+                    html = html
+                        .replace(&format!(r#"value="{id}""#), &format!(r#"value="4{id}""#))
+                        .replace(&format!("/{id}?"), &format!("/4{id}?"));
+                }
+                html
+            }
+            Request::Circular(doc) => {
+                let id = doc.number();
+                if id == "403" {
+                    return gcn::Reply::Failed {
+                        reason: Failure::Denied,
+                        retry_after: None,
+                    };
+                }
+                if id == "429" {
+                    return gcn::Reply::Failed {
+                        reason: Failure::RateLimited,
+                        retry_after: Some(self.now() + chrono::TimeDelta::minutes(2)),
+                    };
+                }
+                // The first backfill incorrectly returns the latest edition.
+                let version = if id == "782" && (self.first || doc.version().is_none()) {
+                    "2"
+                } else {
+                    "1"
+                };
+                let body = if id == "002" {
+                    "EP261019a: EP/FXT RA 119.7105 deg, Dec +29.6034 deg (J2000), radius 17 arcsec."
+                } else {
+                    "Synthetic report."
+                };
+                format!(
+                    r#"{{"circularId":"{id}","version":"{version}","subject":"Synthetic observation {id}","format":"text/plain","body":"{body}"}}"#
+                )
+            }
+        };
+        let media = match job.request {
+            Request::Archive(_) => "text/html",
+            Request::Circular(_) => "application/json",
+        };
+        let response = http::Response::builder()
+            .header("Content-Type", media)
+            .header("ETag", tag)
+            .body(bytes.into_bytes());
+        match response {
+            Ok(response) => GcnHttps::recorded_response(&job, response.into(), self.now()),
+            Err(_) => gcn::Reply::Failed {
+                reason: Failure::Format,
+                retry_after: None,
+            },
+        }
+    }
+}
+
 pub struct Script {
     clock: [UtcTime; 9],
     action: usize,

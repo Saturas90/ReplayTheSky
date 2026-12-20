@@ -24,6 +24,8 @@ pub enum Action {
     Asset(usize),
     Import(Vec<u8>),
     Fink(Vec<u8>),
+    Gcn(Vec<u8>),
+    GcnProgress,
     Saved {
         revision: String,
         report: String,
@@ -115,7 +117,7 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
     }
     let target = request.path.ok_or(BAD_REQUEST)?;
     let lengths = values("content-length");
-    if matches!(target, "/api/import" | "/api/fink") {
+    if matches!(target, "/api/import" | "/api/fink" | "/api/gcn") {
         if request.method != Some("POST") {
             return Err(WRONG_METHOD);
         }
@@ -139,16 +141,26 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .ok_or(BAD_REQUEST)?;
-        if size > MAX_DATA_BYTES || target == "/api/fink" && size > 1024 {
+        let limit = match target {
+            "/api/fink" => 1024,
+            "/api/gcn" => 2048,
+            _ => MAX_DATA_BYTES,
+        };
+        if size > limit {
             return Err("413 Content Too Large");
         }
-        if target == "/api/fink" {
-            return Ok(Action::Fink(vec![0; size]));
-        }
-        return Ok(Action::Import(vec![0; size]));
+        let body = vec![0; size];
+        return Ok(match target {
+            "/api/fink" => Action::Fink(body),
+            "/api/gcn" => Action::Gcn(body),
+            _ => Action::Import(body),
+        });
     }
 
-    if target.starts_with("/api/import") || target.starts_with("/api/fink?") {
+    if target.starts_with("/api/import")
+        || target.starts_with("/api/fink?")
+        || target.starts_with("/api/gcn?")
+    {
         return Err(MISSING);
     }
     if request.method != Some("GET") {
@@ -159,6 +171,9 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
     }
     if target == "/api/events" {
         return Ok(Action::Events(None, None));
+    }
+    if target == "/api/gcn/progress" {
+        return Ok(Action::GcnProgress);
     }
     if let Some(tail) = target.strip_prefix("/api/fink/") {
         let mut parts = tail.split('/');
@@ -249,7 +264,7 @@ pub fn receive(stream: &mut TcpStream, session: &Session) -> io::Result<Option<A
             Err(status) => return reject(stream, status).map(|_| None),
         };
         let mut count = used - size;
-        if let Action::Import(body) | Action::Fink(body) = &mut action {
+        if let Action::Import(body) | Action::Fink(body) | Action::Gcn(body) = &mut action {
             if count > body.len() {
                 return reject(stream, BAD_REQUEST).map(|_| None);
             }

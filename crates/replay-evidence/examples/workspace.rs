@@ -1,6 +1,8 @@
-//! Local GCN workspace. Only an explicit lookup can contact Fink.
+//! Only explicit, authorized actions can contact GCN or Fink.
 #![forbid(unsafe_code)]
 
+#[path = "workspace/gcn.rs"]
+mod gcn;
 #[path = "workspace/http.rs"]
 mod http;
 #[path = "workspace/lookups.rs"]
@@ -15,7 +17,7 @@ use replay_evidence::adapters::{
     sqlite::{Assessed, LookupPin, SqliteStore},
 };
 use replay_evidence::app::sync::Mode;
-use replay_evidence::app::{MAX_DATA_BYTES, Repository, Result, Status, StoreError};
+use replay_evidence::app::{MAX_DATA_BYTES, Pipeline, Repository, Result, Status, StoreError};
 use serde_json::json;
 use std::fs::File;
 use std::io::{self, Read};
@@ -29,6 +31,9 @@ struct Workspace {
     provider: Provider,
     session: Session,
     assets: Vec<Vec<u8>>,
+    // Keep saved revisions and local progress readable during a slow download.
+    // Both file and remote imports must acquire the same writer.
+    writer: Mutex<SqliteStore<Circulars>>,
     store: Mutex<SqliteStore<Circulars>>,
 }
 
@@ -97,9 +102,9 @@ impl Workspace {
     fn import(&self, body: &[u8]) -> Result<(&'static str, Vec<u8>)> {
         let received = self.provider.received()?;
         let result = self
-            .store
-            .lock()
-            .map_err(|_| StoreError::Database)?
+            .writer
+            .try_lock()
+            .map_err(|_| StoreError::InvalidOperation)?
             .import_circular(received, body, None)?;
         match result.status {
             Status::Published => Ok((
@@ -144,10 +149,37 @@ impl Workspace {
             },
             Some(Action::Import(bytes)) => match self.import(&bytes) {
                 Ok((status, data)) => respond(&mut stream, status, JSON, None, &data),
+                Err(StoreError::InvalidOperation) => reject(&mut stream, "409 Conflict"),
+                Err(_) => reject(&mut stream, "503 Service Unavailable"),
+            },
+            Some(Action::GcnProgress) => match self.gcn_progress() {
+                Ok(data) => respond(
+                    &mut stream,
+                    "200 OK",
+                    JSON,
+                    Some(&self.session.token),
+                    &data,
+                ),
                 Err(_) => reject(&mut stream, "503 Service Unavailable"),
             },
             Some(action) => {
                 let result = match action {
+                    Action::Gcn(bytes) => match self.update_gcn(&bytes) {
+                        Err(StoreError::EvaluationTooLarge) => {
+                            let capacity = json!({
+                                "error": "EvaluationTooLarge",
+                                "trackingLimit": Circulars::MAX_RECEIPTS,
+                            });
+                            return respond(
+                                &mut stream,
+                                "422 Unprocessable Content",
+                                JSON,
+                                None,
+                                capacity.to_string().as_bytes(),
+                            );
+                        }
+                        result => result,
+                    },
                     Action::Fink(bytes) => self.update(&bytes),
                     Action::Saved {
                         revision,
@@ -175,14 +207,14 @@ fn settings(root: &Path) -> io::Result<(PathBuf, u16, Provider)> {
     match args.as_slice() {
         [] => Ok((root.join(".local/workspace"), 4173, Provider::Live)),
         [flag, dir, port]
-            if (flag == "--test-store" || flag == "--test-fink")
+            if (flag == "--test-store" || flag == "--test-fink" || flag == "--test-gcn")
                 && Path::new(dir).is_absolute() =>
         {
             let port = port
                 .to_str()
                 .and_then(|s| s.parse().ok())
                 .ok_or_else(|| io::Error::other("Invalid test port"))?;
-            let provider = if flag == "--test-fink" {
+            let provider = if flag != "--test-store" {
                 let path = Path::new(dir).canonicalize()?;
                 if path.parent() != Some(std::env::temp_dir().canonicalize()?.as_path())
                     || !path
@@ -192,7 +224,11 @@ fn settings(root: &Path) -> io::Result<(PathBuf, u16, Provider)> {
                 {
                     return Err(io::Error::other("Expected a disposable workspace"));
                 }
-                Provider::Test(Mutex::new(scripted::Script::new()?))
+                if flag == "--test-gcn" {
+                    Provider::TestGcn
+                } else {
+                    Provider::Test(Mutex::new(scripted::Script::new()?))
+                }
             } else {
                 Provider::Offline
             };
@@ -220,7 +256,7 @@ fn main() -> io::Result<()> {
         .map(|(_, file, _)| load(&root, file))
         .collect::<io::Result<_>>()
         .map_err(|_| io::Error::other("Check local assets and run npm run build"))?;
-    let mut store = SqliteStore::open(dir, Circulars).map_err(io::Error::other)?;
+    let mut store = SqliteStore::open(&dir, Circulars).map_err(io::Error::other)?;
     // A damaged blob may exceed the membership budget before its digest can
     // be checked. Each read still enforces both checks on its own revision.
     match store.resume() {
@@ -240,7 +276,8 @@ fn main() -> io::Result<()> {
             token: String::from_utf8_lossy(&secret).into_owned(),
         },
         assets,
-        store: Mutex::new(store),
+        writer: Mutex::new(store),
+        store: Mutex::new(SqliteStore::open(dir, Circulars).map_err(io::Error::other)?),
     };
     println!(
         "ReplayTheSky · Local workspace · {}/",

@@ -2,6 +2,7 @@
 //! are private operational data. No provider identifier is ever a path.
 mod facts;
 mod files;
+mod gcn;
 mod schema;
 mod sync;
 pub use sync::{Assessed, Fink, LookupPin};
@@ -179,6 +180,21 @@ impl<P: Pipeline> SqliteStore<P> {
         Ok(Self { db, dir, pipeline })
     }
 
+    fn check_input_size(&self, rows: &[Capture], verify: bool) -> Result<()> {
+        let mut remaining = P::MAX_INPUT_BYTES;
+        for row in rows {
+            let size = if verify {
+                files::read(&self.dir, &row.hash)?.len()
+            } else {
+                files::size(&self.dir, &row.hash)?
+            };
+            remaining = remaining
+                .checked_sub(size)
+                .ok_or(StoreError::EvaluationTooLarge)?;
+        }
+        Ok(())
+    }
+
     fn load_inputs(&self, rows: Vec<Capture>) -> Result<Vec<Input>> {
         if rows.len() > P::MAX_RECEIPTS {
             return Err(StoreError::EvaluationTooLarge);
@@ -186,13 +202,16 @@ impl<P: Pipeline> SqliteStore<P> {
         // Check the whole selected membership before retaining any payload.
         // Shared blobs count once per row. Still verify the actual contents
         // and lengths below, outside the database transaction.
-        if P::MAX_INPUT_BYTES != usize::MAX {
-            let mut remaining = P::MAX_INPUT_BYTES;
-            for row in &rows {
-                remaining = remaining
-                    .checked_sub(files::size(&self.dir, &row.hash)?)
-                    .ok_or(StoreError::EvaluationTooLarge)?;
+        if P::MAX_INPUT_BYTES != usize::MAX
+            && let Err(error) = self.check_input_size(&rows, false)
+        {
+            if error != StoreError::EvaluationTooLarge || !rows.iter().any(|r| r.state == "ready") {
+                return Err(error);
             }
+            // Resume can permanently reject ready work. Confirm the excess
+            // with verified bytes, one file at a time. A damaged file may
+            // have grown since capture. Pinned reads keep the cheap size cap.
+            self.check_input_size(&rows, true)?;
         }
         let mut remaining = P::MAX_INPUT_BYTES;
         rows.into_iter()
@@ -223,6 +242,18 @@ impl<P: Pipeline> SqliteStore<P> {
                 Err(StoreError::Unavailable) if staging => continue,
                 other => other?,
             };
+            // A GCN repair may restore a staged file after its entire
+            // extraction already committed. The verified digest and original
+            // operation still own the facts. Do not insert them twice.
+            // Public capture can already have advanced staging to captured.
+            if self.db.execute(
+                    "UPDATE receipts SET state='ready' WHERE operation=?1 AND state IN ('staging','captured')
+                 AND EXISTS(SELECT 1 FROM deliveries WHERE operation=?1)",
+                    [&input.operation],
+                )? == 1
+            {
+                continue;
+            }
             let decoded = self.pipeline.extract(&input.delivery());
             let mut tx = self
                 .db

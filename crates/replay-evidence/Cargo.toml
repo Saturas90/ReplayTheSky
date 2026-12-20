@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }
+html5gum = { version = "0.9", default-features = false }
 httpdate = "1"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }

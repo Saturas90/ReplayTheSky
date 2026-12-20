@@ -1,7 +1,6 @@
 //! Bounded raw JSON shared by the Circulars and Fink adapters. Inspect
 //! nested unknown fields for duplicate keys and invalid Unicode too.
-use super::digits;
-use crate::app::Rejection;
+use crate::app::{Rejection, bounded_decimal_id};
 use serde::Deserializer;
 use serde::de::{Error, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
@@ -9,7 +8,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 pub(super) type Fields<'a> = Vec<(String, &'a RawValue)>;
-pub(crate) const MAX_ID: usize = 128;
 
 struct Record;
 impl<'de> Visitor<'de> for Record {
@@ -95,9 +93,7 @@ pub(super) fn id(raw: &str, error: Rejection) -> Result<String, Rejection> {
     } else {
         raw.to_owned()
     };
-    (token.len() <= MAX_ID && digits(&token))
-        .then_some(token)
-        .ok_or(error)
+    bounded_decimal_id(&token).then_some(token).ok_or(error)
 }
 
 pub(super) fn array(bytes: &[u8]) -> Result<Vec<&RawValue>, Rejection> {
