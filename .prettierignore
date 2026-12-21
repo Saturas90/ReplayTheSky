@@ -1,5 +1,6 @@
 # Generated output, local worktrees and review evidence
 node_modules/
+/crates/replay-evidence/target/
 /dist/
 /.local/
 /.gate-logs/
