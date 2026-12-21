@@ -2,9 +2,7 @@
 
 ## First visit
 
-The current Rust demo opens at 08:01 UTC with the first candidate. The [walkthrough](ui-demo.md#explore) describes the available controls. The following is a planned design target.
-
-Open the case, select **Next change** to see a refined position, then advance to the first optical detection. Choose **Why this candidate?** and follow **FXT position** to its source. Aim for a first explanation in about a minute. Check the interaction count and readable labels in a timed walkthrough. This is a design target, with no usability study yet.
+The [guided pilot](../README.md#guided-pilot) follows a sky symbol to a local source paraphrase. The normal Rust demo opens at 08:01 UTC with the first candidate. The [walkthrough](ui-demo.md#explore) describes its controls. Aim for a first explanation in about a minute and check interaction count and readable labels in a timed walkthrough. This is a design target, with no usability study yet.
 
 A opens a case directly. Place the event, mode, UTC cutoff and source freshness above a compact timeline. Show the selected report, position, evidence and image slots without a map dependency. B adds a large sky view and a side panel. Use a dark plotting field, restrained colour, labelled symbols, readable UTC ticks and a legend. Only actual records and explicitly labelled test records receive marks. The offline grid needs no remote tiles or decorative stars.
 
@@ -60,9 +58,7 @@ Sample each spherical small circle using its own centre and tangent basis, proje
 
 ## Guided replay
 
-The synthetic A2 pilot is available with `npm run demo:rust:pilot` and starts at 04:34 UTC. The normal Rust demo starts at 08:01 UTC. The overview, field and layer controls are available for the frozen demo. See [the available walkthrough](ui-demo.md#explore).
-
-Use **Synthetic delivery · 22 March 2026 UTC** throughout. Start with 44068 already delivered. At A read the reported radii as text. From the overview milestone select the case in either direction. From the field milestone use the layers below.
+Follow the [guided pilot](../README.md#guided-pilot) for the tested path. The following table uses **Synthetic delivery** on 22 March 2026 and includes design targets beyond that path.
 
 | Cutoff | Choose | Expect |
 | --- | --- | --- |

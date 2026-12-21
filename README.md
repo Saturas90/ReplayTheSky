@@ -32,6 +32,8 @@ Open [the Rust demo](http://127.0.0.1:4183/). `npm run demo:rust` is its alias. 
 
 The optional `REPLAY_DIR` selects local demo data. A clean checkout has no private `.local/demo` package or ZTF images, so image slots explain their absence. The Rust service uses fixed Case A evidence. See [local setup and data](docs/ui-demo.md).
 
+For a path from a sky symbol to a local source paraphrase, follow the [guided pilot](#guided-pilot). It uses a separate synthetic timeline starting at 04:34 UTC.
+
 ## Try the case
 
 The Rust demo opens at 08:01 UTC on 22 March 2026 with EP260321a and ZTF26aaonmha, a 19.70 g measurement, 2.68″ separation and 10″ error radius.
@@ -42,6 +44,21 @@ The Rust demo opens at 08:01 UTC on 22 March 2026 with EP260321a and ZTF26aaonmh
 4. Press Escape, then choose Settings > Reset demo. Image tabs are labelled Reference, Science and Difference.
 
 The selected reports are [GCN 44068](https://gcn.nasa.gov/circulars/44068), [44075](https://gcn.nasa.gov/circulars/44075) and [44084](https://gcn.nasa.gov/circulars/44084). ZTF observations are accessed through Fink ([Möller et al. 2021](https://doi.org/10.1093/mnras/staa3602)). Delivery times are synthetic and early archive availability remains unknown.
+
+## Guided pilot
+
+After installing the [quick start dependencies](#quick-start), stop any running demo with Ctrl+C and run `npm run demo:rust:pilot`. On the same computer, open a fresh [pilot page](http://127.0.0.1:4183/) without a previous URL hash. The pilot starts at 04:34 UTC on 22 March 2026 in **Synthetic delivery** and **Knowledge**.
+
+In a narrow view or mobile emulation, use the **EP260321a** sheet to open or close the details as needed.
+
+1. Choose **Whole sky**, then select the only symbol, labelled **EP260321a**. Its accessible name is **EP260321a · FXT**. The panel shows the initial X-ray position and no optical observation.
+2. Choose **Next change** to reach 04:35, then select the **Position comparison** preview, whose accessible name is **Zoom to field**. Choose **Next change** again to reach 08:00 and see the optical candidate ZTF26aaonmha, the dot 2.68″ from the refined centre, inside the dashed 10″ circle.
+3. Open **Evidence** and scroll to GCN 44075 for the local paraphrase of the refined FXT position. The optional GCN link opens an external source that may include later edits. The candidate is proposed by position and timing and its physical association remains open.
+4. Close the dialog and choose **Previous change** to return to 04:35. The optical data disappear.
+
+![Pilot field at 08:00 UTC showing the candidate dot inside the dashed FXT error circle on a coordinate grid](docs/images/pilot-field.png)
+
+The local browser screenshot shows the ReplayTheSky UI, its drawn coordinate grid and measured positions. It contains no private image pixels. ZTF observations are accessed through Fink ([Möller et al. 2021](https://doi.org/10.1093/mnras/staa3602)). The source report is [GCN 44075](https://gcn.nasa.gov/circulars/44075). Inter is © The Inter Project Authors, licensed under OFL 1.1. Delivery times are synthetic, early archive availability is unknown, and sky proximity does not establish physical identity.
 
 ## A real AI-assisted example
 
