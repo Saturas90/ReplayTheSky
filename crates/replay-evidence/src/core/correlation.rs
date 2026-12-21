@@ -1,7 +1,8 @@
-//! Point-source candidate paths over a normalized synthetic received prefix.
+//! Point-source candidate paths over a normalized replay prefix.
 
 use super::{
-    Circular, Detection, Evidence, History, Mention, Position, Receipt, Request, Snapshot, UtcTime,
+    Circular, Detection, Evidence, History, Mention, Mode, Position, Receipt, Request, Snapshot,
+    UtcTime,
 };
 use super::{
     angles::compare_to_circle,
@@ -41,6 +42,7 @@ impl<'a> Source<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct Evaluation<'a> {
     pub rule: &'static str,
+    pub mode: Mode,
     pub cutoff: UtcTime,
     pub cones: Vec<Cone<'a>>,
     pub histories: Vec<HistoryRequest<'a>>,
@@ -221,6 +223,7 @@ fn cone_work<'a>(
     position: &'a Position,
     entries: &[&'a Receipt],
     cutoff: UtcTime,
+    mode: Mode,
 ) -> Cone<'a> {
     let origin = format!("GCN/{}/{}", report.number, position.instrument);
     let status = match decide(position) {
@@ -229,7 +232,19 @@ fn cone_work<'a>(
             centre: [ra, dec],
             radius,
         } => {
+            let mut local = BTreeSet::new();
             let replies = entries.iter().filter_map(|entry| {
+                // In reconstruction the eligible local rows themselves are the
+                // search corpus. Keep the first supporting row as provenance.
+                if mode == Mode::Reconstruction {
+                    let Evidence::History(history) = &entry.evidence else { return None };
+                    let object = history.object_id.as_str();
+                    if history.rows.iter().any(|d| compare_to_circle(position,d).is_some_and(|(_,inside)| inside))
+                        && local.insert(object) {
+                        return Some(CapturedCone { source: Source::from(*entry), objects: BTreeSet::from([object]) });
+                    }
+                    return None;
+                }
                 let Evidence::Cone(reply) = &entry.evidence else { return None };
                 let matches_request = matches!(&entry.request, Request::Cone(key) if *key == origin)
                     && reply.origin == origin
@@ -522,8 +537,7 @@ fn assess(candidate: &Candidate<'_>) -> Assessment {
     }
 }
 
-/// Evaluate Case A without I/O. Report and answer eligibility follow synthetic
-/// receipt time; a request and its capture may share an eligible instant.
+/// Evaluate Case A without I/O. Archive search uses only the local prefix.
 pub fn evaluate(snapshot: &Snapshot) -> Evaluation<'_> {
     let mut entries: Vec<_> = snapshot
         .entries
@@ -552,7 +566,14 @@ pub fn evaluate(snapshot: &Snapshot) -> Evaluation<'_> {
                     .insert(HistoryCause::Named { report: source });
             }
             for position in &report.positions {
-                let work = cone_work(source, report, position, &entries, snapshot.cutoff);
+                let work = cone_work(
+                    source,
+                    report,
+                    position,
+                    &entries,
+                    snapshot.cutoff,
+                    snapshot.mode,
+                );
                 if let ConeStatus::Search { replies, .. } = &work.status {
                     for CapturedCone {
                         source: reply,
@@ -576,6 +597,17 @@ pub fn evaluate(snapshot: &Snapshot) -> Evaluation<'_> {
     }
     let captured = scoped_histories(&entries, &causes, snapshot.cutoff);
     let detections = detection_records(&captured);
+    // Coverage and mention attachment must agree even if the cutoff was rewound.
+    let coverage = |source: Source<'_>, history: &History| {
+        let through = if snapshot.mode == Mode::Reconstruction {
+            snapshot.cutoff
+        } else {
+            source.received_at
+        };
+        history
+            .complete_bin_utc
+            .filter(|&bin| super::time::complete_bin(bin, through))
+    };
     let histories = causes
         .into_iter()
         .map(|(object_id, causes)| HistoryRequest {
@@ -587,7 +619,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Evaluation<'_> {
                 .flatten()
                 .map(|&(source, history)| HistoryCoverage {
                     source,
-                    complete_bin_utc: history.complete_bin_utc,
+                    complete_bin_utc: coverage(source, history),
                 })
                 .collect(),
         })
@@ -621,9 +653,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Evaluation<'_> {
                 .into_iter()
                 .flatten()
                 .filter_map(|&(source, history)| {
-                    (history.complete_bin_utc == Some(claim.rounded_utc)
-                        && super::time::complete_bin(claim.rounded_utc, source.received_at))
-                    .then_some(source)
+                    (coverage(source, history) == Some(claim.rounded_utc)).then_some(source)
                 })
                 .collect();
             let (state, possible) = resolve_mention(claim, &detections, &complete_sources);
@@ -653,6 +683,14 @@ pub fn evaluate(snapshot: &Snapshot) -> Evaluation<'_> {
     let mut candidates: Vec<_> = candidates
         .into_values()
         .map(|mut item| {
+            if snapshot.mode == Mode::Reconstruction {
+                item.limits.retain(|limit| *limit != "synthetic-delivery");
+                item.limits.extend([
+                    "archive-inference",
+                    "present-day-selection-bias",
+                    "availability-unknown",
+                ]);
+            }
             item.assessment = assess(&item);
             item
         })
@@ -660,6 +698,7 @@ pub fn evaluate(snapshot: &Snapshot) -> Evaluation<'_> {
     candidates.sort_unstable_by_key(|item| (item.assessment, item.event, item.detection));
     Evaluation {
         rule: "point-1",
+        mode: snapshot.mode,
         cutoff: snapshot.cutoff,
         cones,
         histories,

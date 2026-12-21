@@ -1,6 +1,6 @@
 //! A preview can only accompany its exact eligible ZTF measurement.
 use super::correlation::{DetectionKey, Evaluation, MentionState};
-use super::{Detection, UtcTime};
+use super::{Detection, Mode, UtcTime};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,6 +56,11 @@ pub fn for_measurement<T>(
     measurement: &Detection,
     lookup: impl FnOnce(DetectionKey<'_>) -> Slot<T>,
 ) -> Slot<T> {
+    // All Case A image releases are scheduled. An archive measurement
+    // cannot authorize even the lookup of a matching packet or preview.
+    if evaluation.mode != Mode::SyntheticReceived {
+        return Slot::Missing;
+    }
     let key = DetectionKey {
         object_id: &measurement.object_id,
         candid: &measurement.candid,

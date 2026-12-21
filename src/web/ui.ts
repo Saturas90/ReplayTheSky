@@ -48,7 +48,10 @@ export const date = (at: number, year = true) =>
   })
 export const clock = (at: number, seconds = false) =>
   new Date(at).toISOString().slice(11, seconds ? 19 : 16)
-export const stampTime = (time: number) => date(time) + ' · ' + clock(time, true) + ' UTC'
+export const preciseClock = (at: number, ns = 0) =>
+  new Date(at).toISOString().slice(11, 23) + (ns ? String(ns).padStart(6, '0') : '')
+export const stampTime = (time: number, ns = 0) =>
+  date(time) + ' · ' + (time % 1000 || ns ? preciseClock(time, ns) : clock(time, true)) + ' UTC'
 export const external = (url: string, label: string) =>
   url
     ? `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} ${icon('external', 16)}</a>`

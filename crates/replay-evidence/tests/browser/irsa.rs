@@ -1,5 +1,7 @@
-use super::{Media, TestResult, read_view};
+use super::{Media, TestResult, clocks::reconstructed_at_first_release, read_view};
 use replay_evidence::adapters::case_a::{self, irsa::Package};
+use replay_evidence::core::correlation::evaluate;
+use replay_evidence::core::media::{Kind, Slot};
 use replay_evidence::core::{Delivery, Request, UtcTime};
 use serde_json::Value;
 use std::io::Read;
@@ -160,6 +162,37 @@ fn irsa_real_packets_reject_swaps_and_keep_all_earlier_prefixes_cold() -> TestRe
     });
     let end = at(&schedule, &full, due[1])?;
     let wrong = at(&schedule, &swapped, due[1])?;
+    let prefix = reconstructed_at_first_release()?;
+    let evaluation = evaluate(&prefix);
+    let detection = evaluation.detections[0].variants[0].measurement;
+    let (source, slot) = full.select(&evaluation, detection, Kind::Science);
+    assert!(!source.contains(".tar.gz") && matches!(slot, Slot::Missing));
+    for policy in [
+        "strict&clock=received",
+        "strict&clock=public",
+        "reconstruction&clock=public",
+    ] {
+        let query = format!(
+            "at={}&set=rust-irsa&revision={}&mode={policy}&axis=knowledge",
+            due[1],
+            full.revision()
+        );
+        let historical = read_view(&schedule, Media::Irsa(&full), Some(&query))?;
+        assert_eq!(
+            historical["events"].as_array().unwrap().len(),
+            usize::from(policy.starts_with("reconstruction"))
+        );
+        let body = historical.to_string();
+        for token in [
+            "data:image",
+            ".tar.gz",
+            "avro",
+            "archiveSha256",
+            "IRSA packet",
+        ] {
+            assert!(!body.contains(token));
+        }
+    }
     for (index, binding) in manifest.iter().enumerate() {
         let row = &end["events"][0]["detections"][index];
         assert_eq!(row["candid"], binding["candid"]);

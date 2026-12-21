@@ -48,7 +48,7 @@ export async function controlledReplay(ui, origin) {
   await activate(button('Go to time'))
   await at('07:59')
   const axis = Promise.withResolvers()
-  await page.route(origin + '/api/view?at=' + march('22T07:59') + '&observed=latest', axis.resolve, {
+  await page.route(origin + '/api/view?at=' + march('22T07:59') + '&observed=latest&**', axis.resolve, {
     times: 1,
   })
   await activate(button('Observations'))
@@ -133,11 +133,11 @@ export async function controlledReplay(ui, origin) {
   await track.press('End')
   await at('00:00')
   await activate(button('Observations'))
-  await at('07:43:20')
+  await at('07:43:20.003502720')
   const frozen = page.locator('#fixedCutoff')
   await expect(frozen).toHaveText('Knowledge fixed at 27 Mar 2026 · 00:00 UTC')
   await activate(button('Previous change'))
-  await at('07:35:25')
+  await at('07:35:25.002222720')
   assert.equal(params(page).get('at'), String(march('27T00:00')))
   assert.equal(params(page).get('observed'), String(march('22T07:35:25.002')))
   assert.ok(!(await page.content()).includes(second))
@@ -148,9 +148,9 @@ export async function controlledReplay(ui, origin) {
   await expect(dialog).toContainText('Supported by a report')
   await dismiss()
   await activate(skip)
-  await at('07:43:20')
+  await at('07:43:20.003502720')
   await expect(frozen).toContainText('27 Mar 2026')
-  await expect(page.locator('#elapsed')).toHaveText('+96h 7m 55.001s')
+  await expect(page.locator('#elapsed')).toHaveText('+96h 7m 55.00128s')
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth))
   const bar = await page.locator('#chronology').boundingBox()
   const ruler = await page.locator('#timeline').boundingBox()
@@ -237,7 +237,7 @@ export async function navigation(ui, origin) {
   await expect(page.locator('#layers input[value=Optical]')).not.toBeChecked()
   const end = march('27T00:00')
   const image = Promise.withResolvers()
-  await page.route(origin + '/api/view?at=' + end, image.resolve, { times: 1 })
+  await page.route(origin + '/api/view?at=' + end + '&**', image.resolve, { times: 1 })
   const track = page.getByRole('slider')
   await track.press('End')
   const route = await image.promise
@@ -252,7 +252,7 @@ export async function navigation(ui, origin) {
   const pinnedEarly = page.url()
   for (const cutoff of ['0', early.get('at')]) {
     await page.route(
-      origin + '/api/view?at=' + cutoff,
+      origin + '/api/view?at=' + cutoff + (cutoff === '0' ? '' : '&**'),
       (route) => route.fulfill({ contentType: 'application/json', body: 'truncated' }),
       { times: 1 },
     )
@@ -263,7 +263,11 @@ export async function navigation(ui, origin) {
     assert.equal(page.url(), pinnedEarly)
     assert.doesNotMatch(await page.content(), /EP260321a|44084|data:image\/png/)
   }
-  const observation = origin + '/api/view?at=' + early.get('at') + '&observed=latest'
+  const observation =
+    origin +
+    '/api/view?at=' +
+    early.get('at') +
+    '&observed=latest&set=rust-two-epochs&revision=s2&mode=synthetic&clock=received&axis=observation'
   await page.route(
     observation,
     (route) => route.fulfill({ contentType: 'application/json', body: 'truncated' }),

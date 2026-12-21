@@ -264,7 +264,9 @@ async function rewindSelection(ui, origin, controls) {
     await expect(plot.locator('path.errorRing')).toBeVisible()
     body = prefix
     const value = String(JSON.parse(body).at)
-    await slider.press('ArrowLeft')
+    await activate(page.locator('#dateBtn'))
+    await page.locator('#utc').fill(new Date(Number(value)).toISOString().slice(0, 23))
+    await activate(button('Go to time'))
     await expect(slider).toHaveAttribute('aria-valuenow', value)
     await expect(map).not.toHaveClass(/local/)
     if (hasPosition) {

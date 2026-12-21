@@ -284,14 +284,25 @@ fn parse<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
 }
 
 fn decode(delivery: &Delivery<'_>, retries: Vec<UtcTime>) -> Result<Receipt, String> {
-    let Delivery {
-        received_at,
-        request,
-        bytes,
-    } = delivery;
-    let evidence = match request {
+    decode_entry(
+        delivery.request.clone(),
+        delivery.bytes,
+        delivery.received_at,
+        retries,
+        None,
+    )
+}
+
+fn decode_entry(
+    request: Request,
+    bytes: &[u8],
+    at: UtcTime,
+    retries: Vec<UtcTime>,
+    archive_cutoff: Option<UtcTime>,
+) -> Result<Receipt, String> {
+    let evidence = match &request {
         Request::Circular(number) => {
-            Evidence::Circular(Box::new(circular(parse(bytes)?, number, *received_at)?))
+            Evidence::Circular(Box::new(circular(parse(bytes)?, number, at)?))
         }
         Request::Cone(origin) => {
             let reply: ConeInput = parse(bytes)?;
@@ -316,16 +327,23 @@ fn decode(delivery: &Delivery<'_>, retries: Vec<UtcTime>) -> Result<Receipt, Str
                 !object.trim().is_empty() && reply.object_id == *object,
                 "history objectId",
             )?;
-            let complete_bin_utc = reply.complete_bin_utc.map(|bin| bin.0);
-            if let Some(bin) = complete_bin_utc {
-                validate(time::complete_bin(bin, *received_at), "completeBinUtc")?;
-            }
+            let marker = reply.complete_bin_utc.map(|bin| bin.0);
+            let complete_bin_utc = if let Some(cutoff) = archive_cutoff {
+                // A reconstructed row can precede the end of its rounded bin.
+                marker.filter(|&bin| time::complete_bin(bin, cutoff))
+            } else {
+                validate(
+                    marker.is_none_or(|bin| time::complete_bin(bin, at)),
+                    "completeBinUtc",
+                )?;
+                marker
+            };
             let rows = reply
                 .rows
                 .into_iter()
                 .enumerate()
                 .map(|(index, Object(row))| {
-                    detection(row, object, *received_at).map_err(|e| format!("rows[{index}]: {e}"))
+                    detection(row, object, at).map_err(|e| format!("rows[{index}]: {e}"))
                 })
                 .collect::<Result<_, _>>()?;
             Evidence::History(History {
@@ -336,8 +354,8 @@ fn decode(delivery: &Delivery<'_>, retries: Vec<UtcTime>) -> Result<Receipt, Str
         }
     };
     Ok(Receipt {
-        request: request.clone(),
-        received_at: *received_at,
+        request,
+        received_at: at,
         sha256: format!("{:x}", Sha256::digest(bytes)),
         bytes: bytes.to_vec(),
         evidence,

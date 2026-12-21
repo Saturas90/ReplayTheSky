@@ -1,4 +1,4 @@
-//! Normalized facts. Only delivery controls eligibility in this synthetic dataset.
+//! Normalized facts for frozen replays.
 mod angles;
 pub mod assessment;
 mod position;
@@ -91,15 +91,20 @@ pub(crate) fn trigger_conflicts(entries: &[Receipt]) -> Vec<String> {
         .collect()
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Mode {
     SyntheticReceived,
+    StrictPublic,
+    StrictReceived,
+    Reconstruction,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Receipt {
     pub request: Request,
+    /// Logical replay instant. In a reconstruction this is the inferred
+    /// publication or exposure boundary, never evidence of a local capture.
     pub received_at: UtcTime,
     pub sha256: String,
     #[serde(skip)]

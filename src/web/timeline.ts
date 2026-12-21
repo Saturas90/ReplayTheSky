@@ -1,5 +1,5 @@
-import type { Snapshot } from '../core/view'
-import { btn, icon, clock, date, esc, get, hour, minute } from './ui'
+import type { Snapshot, Policy } from '../core/view'
+import { btn, icon, clock, date, esc, get, hour, minute, preciseClock } from './ui'
 import { clamp } from './projection'
 
 export const fraction = (at: number, left: number, span: number) => (at - left) / span
@@ -7,7 +7,10 @@ export const instant = (x: number, width: number, left: number, span: number) =>
   left + clamp(x / width, 0, 1) * span
 export interface Move {
   at?: number
+  ns?: number
   observed?: number | 'latest'
+  observedNs?: number
+  policy?: Policy
   step?: 'prev' | 'next'
   active?: () => boolean
   skip?: boolean
@@ -15,15 +18,31 @@ export interface Move {
 }
 type Seek = (move: Move) => Promise<void>
 export const displayedTime = (s: Snapshot) => s.observed ?? s.at
-export function interval(ms: number) {
+export const displayedNs = (s: Snapshot) => s.observedNs ?? s.ns
+export function validStep(move: Move, data: Snapshot) {
+  if (!move.step) return true
+  const origin = move.observed ?? move.at
+  if (typeof origin !== 'number') return false
+  const ns = (move.observed === undefined ? move.ns : move.observedNs) ?? 0
+  const delta = displayedTime(data) - origin || displayedNs(data) - ns
+  // Equality is a valid response only when already at the requested edge.
+  if (move.step === 'prev') return delta < 0 || (delta === 0 && origin === data.start && ns === 0)
+  const end = move.observed === undefined ? data.end : data.at
+  const endNs = move.observed === undefined ? 0 : data.ns
+  return delta > 0 || (delta === 0 && origin === end && ns === endNs)
+}
+
+export function interval(previous: Snapshot, next: Snapshot) {
+  const rest = displayedNs(next) - displayedNs(previous)
+  const ms = displayedTime(next) - displayedTime(previous) - (rest < 0 ? 1 : 0)
+  const ns = (ms % 1000) * 1_000_000 + ((rest + 1_000_000) % 1_000_000)
+  const hours = Math.trunc(ms / hour)
+  const minutes = Math.trunc((ms % hour) / minute)
+  const seconds = Math.trunc((ms % minute) / 1000)
+  const decimals = ns ? '.' + String(ns).padStart(9, '0').replace(/0+$/, '') : ''
   return (
-    [
-      [Math.trunc(ms / hour), 'h'],
-      [Math.trunc((ms % hour) / minute), 'm'],
-      [(ms % minute) / 1000, 's'],
-    ]
-      .filter(([n]) => n)
-      .map(([n, unit]) => String(n) + unit)
+    [hours && hours + 'h', minutes && minutes + 'm', (seconds || ns) && seconds + decimals + 's']
+      .filter(Boolean)
       .join(' ') || '0s'
   )
 }
@@ -36,10 +55,14 @@ export class Timeline {
   private initialSpan = 0
   private speed = 1
   private latest = 0
+  private latestNs = 0
+  private fixedNs = 0
+  private precise = false
   private fixedAt?: number
   private changingAxis = false
   // Only consecutive seeks use the pending target. The ruler paints confirmed data.
   private requested = 0
+  private requestedNs = 0
   private pending?: Promise<void>
   private drag?: { origin: number; left: number; span: number }
   private tickKey = ''
@@ -110,7 +133,13 @@ export class Timeline {
       }
       if (e.key in dest) {
         e.preventDefault()
-        this.jump(dest[e.key])
+        this.jump(
+          dest[e.key],
+          undefined,
+          false,
+          false,
+          e.key === 'Home' ? 0 : e.key === 'End' ? this.fixedNs : this.requestedNs,
+        )
       }
       if (e.key === '+' || e.key === '-' || e.key === '=') {
         e.preventDefault()
@@ -141,6 +170,8 @@ export class Timeline {
     this.pause()
     this.pending = undefined
     this.fixedAt = s.observed === undefined ? undefined : s.at
+    this.fixedNs = s.observed === undefined ? 0 : s.ns
+    this.precise = s.mode !== 'synthetic'
     this.start = this.left = s.start
     // Keep the first night's changes legible even for a multi-day Rust run.
     this.initialSpan = Math.min(s.windowEnd - s.start, 30 * hour)
@@ -156,7 +187,11 @@ export class Timeline {
     const fixed = get('fixedCutoff')
     fixed.hidden = !this.fixedAt
     fixed.textContent = this.fixedAt
-      ? 'Knowledge fixed at ' + date(s.at) + ' · ' + clock(s.at) + ' UTC'
+      ? 'Knowledge fixed at ' +
+        date(s.at) +
+        ' · ' +
+        (this.precise || s.ns || s.at % minute ? preciseClock(s.at, s.ns) : clock(s.at)) +
+        ' UTC'
       : ''
     get('skipGaps').parentElement!.hidden = false
     this.setSpeed(1)
@@ -169,21 +204,28 @@ export class Timeline {
     document.querySelector('[data-act="speed"]')!.innerHTML = speed + '× ' + icon('down', 16)
     if (was) this.play()
   }
-  private move(at: number): Move {
-    return this.fixedAt === undefined ? { at } : { at: this.fixedAt, observed: at }
+  private move(at: number, ns = 0): Move {
+    if (at < this.start) ns = 0
+    if (at > this.end || (at === this.end && ns > this.fixedNs)) ns = this.fixedNs
+    at = clamp(at, this.start, this.end)
+    return this.fixedAt === undefined
+      ? { at, ns }
+      : { at: this.fixedAt, ns: this.fixedNs, observed: at, observedNs: ns }
   }
-  jump(at: number, step?: 'prev' | 'next', skip = false, replace = false) {
-    this.request({ ...this.move(clamp(at, this.start, this.end)), step, skip, replace })
+  jump(at: number, step?: 'prev' | 'next', skip = false, replace = false, ns = 0) {
+    this.request({ ...this.move(at, ns), step, skip, replace })
   }
   change(step: 'prev' | 'next', skip = false) {
-    this.jump(this.latest, step, skip)
+    this.jump(this.latest, step, skip, false, this.latestNs)
   }
   request(move: Move) {
     if (this.changingAxis || move.at === undefined) return
     this.pause()
     this.requested = typeof move.observed === 'number' ? move.observed : move.at
+    this.requestedNs = (typeof move.observed === 'number' ? move.observedNs : move.ns) ?? 0
     this.pending = this.seek(move)
-    if ((move.observed === undefined) !== (this.fixedAt === undefined)) this.lockAxis(true)
+    if (move.policy || (move.observed === undefined) !== (this.fixedAt === undefined))
+      this.lockAxis(true)
   }
   // Until the server confirms the new axis, a step on the old ruler could
   // move the knowledge cutoff instead of the exposure cursor.
@@ -192,7 +234,7 @@ export class Timeline {
     this.changingAxis = locked
     this.track.inert = locked
     for (const button of document.querySelectorAll<HTMLButtonElement>(
-      '#buttons button, #dateBtn, #milestones button, [data-act="skip"]',
+      '#buttons button, #dateBtn, #delivery, #milestones button, [data-act="skip"]',
     ))
       button.disabled = locked
     const axes = get('chronology').querySelector('[role="group"]')!
@@ -280,8 +322,9 @@ export class Timeline {
       const x = fits[best]
       const row = x < width / 2 || ideal - x > width ? -1 : best
       if (row >= 0) available[row] = x - width / 2 - 4
+      const stamp = this.precise || m.ns ? preciseClock(m.at, m.ns) : clock(m.at)
       labels.unshift(
-        `<button class="milestone row${row}" data-jump="${m.at}" style="left:${100 * f}%;--shift:${x - w * f}px;--color:${['#cc9cf8', '#f5d87a', '#7ef9ce', '#8bb7ff'][i % 4]}" aria-label="${esc(m.label)} · ${clock(m.at)} UTC" title="${esc(m.label)} · ${clock(m.at)} UTC">${row >= 0 ? `<span>${esc(m.label)}</span>` : ''}</button>`,
+        `<button class="milestone row${row}" data-jump="${m.at}" data-ns="${m.ns ?? 0}" style="left:${100 * f}%;--shift:${x - w * f}px;--color:${['#cc9cf8', '#f5d87a', '#7ef9ce', '#8bb7ff'][i % 4]}" aria-label="${esc(m.label)} · ${stamp} UTC" title="${esc(m.label)} · ${stamp} UTC">${row >= 0 ? `<span>${esc(m.label)}</span>` : ''}</button>`,
       )
     }
     get('milestones').innerHTML = labels.join('')
@@ -292,18 +335,21 @@ export class Timeline {
     const f = fraction(this.latest, this.left, this.span)
     this.track.style.setProperty('--cursor', 100 * clamp(f, 0, 1) + '%')
     this.track.setAttribute('aria-valuenow', String(this.latest))
-    this.track.setAttribute(
-      'aria-valuetext',
-      date(this.latest) + ' ' + clock(this.latest, !!this.fixedAt) + ' UTC',
-    )
+    const stamp = preciseClock(this.latest, this.latestNs)
+    this.track.setAttribute('aria-valuetext', date(this.latest) + ' ' + stamp + ' UTC')
     get('date').textContent = date(this.latest)
-    get('clock').textContent = clock(this.latest, !!this.fixedAt) + ' UTC'
+    const precise = this.precise || this.latestNs !== 0 || this.latest % 1000 !== 0
+    get('clock').textContent = (precise ? stamp : clock(this.latest, !!this.fixedAt)) + ' UTC'
+    get('clock').classList.toggle('precise', precise)
   }
   update(s: Snapshot) {
     this.lockAxis(false)
     this.pending = undefined
-    const rewound = displayedTime(s) < this.latest
+    const rewound =
+      displayedTime(s) < this.latest ||
+      (displayedTime(s) === this.latest && displayedNs(s) < this.latestNs)
     this.requested = this.latest = displayedTime(s)
+    this.requestedNs = this.latestNs = displayedNs(s)
     if (rewound) this.span = this.initialSpan
     this.follow(this.latest, rewound)
     this.marks = s.milestones
@@ -331,39 +377,41 @@ export class Timeline {
     if (this.playing) this.pause()
     else this.play()
   }
+  private atEnd() {
+    return this.latest === this.end && (this.fixedAt === undefined || this.latestNs === this.fixedNs)
+  }
   private async play() {
     this.playing = true
     this.playButton(true)
     const run = ++this.run
     if (this.pending) await this.pending
     if (run !== this.run) return
-    if (this.latest >= this.end) {
+    if (this.atEnd()) {
       this.pause()
       get('announcer').textContent = 'End of demo'
       return
     }
     const from = this.latest,
+      fromNs = this.latestNs,
       zero = performance.now()
     let skippedAt = zero
     const advance = async (now: number) => {
       if (run !== this.run) return
       const skip = get<HTMLInputElement>('skipGaps').checked
-      const at = Math.min(
-        this.end,
-        from + Math.floor((Math.max(0, now - zero) * this.speed * hour) / 1000 / minute) * minute,
-      )
+      const at =
+        from + Math.floor((Math.max(0, now - zero) * this.speed * hour) / 1000 / minute) * minute
       if (skip ? now - skippedAt >= 1000 : at !== this.latest) {
         await this.seek({
-          ...this.move(skip ? this.latest : at),
+          ...this.move(skip ? this.latest : at, skip ? this.latestNs : fromNs),
           step: skip ? 'next' : undefined,
           skip,
-          replace: this.latest !== from,
+          replace: this.latest !== from || this.latestNs !== fromNs,
           active: () => run === this.run,
         })
         skippedAt = performance.now()
       }
       if (run !== this.run) return
-      if (this.latest >= this.end) {
+      if (this.atEnd()) {
         this.pause()
         return
       }

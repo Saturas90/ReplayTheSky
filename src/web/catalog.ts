@@ -1,5 +1,5 @@
 import type { CaseView, Snapshot } from '../core/view'
-import { clock, date, esc, get, icon } from './ui'
+import { esc, get, icon, stampTime } from './ui'
 
 const labels = {
   proposed: 'Proposed',
@@ -111,7 +111,7 @@ export function listing(list: CaseView[], selected: string, activeResult?: numbe
         .map((s) => labels[s])
         .join(' · ')}</span>
       <small>${esc(e.instruments.join(' · '))}</small>
-      <small>Opened ${date(e.openedAt)} · ${clock(e.openedAt, true)} UTC</small>
+      <small>Opened ${stampTime(e.openedAt)}</small>
       ${subtitle}
       ${summary ? `<small class="caseReason">${esc(summary)}</small>` : ''}
       ${icon('down', 18)}

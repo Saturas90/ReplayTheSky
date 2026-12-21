@@ -12,7 +12,7 @@ export interface Position extends Direction {
   frame: string
   circularId: string
   url: string
-  availableAt: number
+  availableAt: number | null
 }
 export type ImageKind = 'Template' | 'Science' | 'Difference'
 export interface IrsaProvenance {
@@ -59,7 +59,8 @@ export interface Observation extends Direction {
   mag: number
   magError: number
   observedAt: number
-  availableAt: number
+  observedNs: number
+  availableAt: number | null
   separation: number | null
   inside: boolean | null
   cutouts: Stamp[]
@@ -68,7 +69,7 @@ export interface Report {
   circularId: string
   url: string
   label: string
-  availableAt: number
+  availableAt: number | null
   publishedAt: number
   positions: Position[]
   points: SkyLocation[]
@@ -102,17 +103,27 @@ export interface Sample extends Direction {
   id: string
   type: 'X-ray' | 'Gamma-ray' | 'Optical'
 }
-export interface Snapshot {
+export type Policy =
+  | { mode: 'synthetic'; clock: 'received' }
+  | { mode: 'strict'; clock: 'public' | 'received' }
+  | { mode: 'reconstruction'; clock: 'public' }
+
+export type Snapshot = Policy & {
   source: 'rust-pilot' | 'rust-two-epochs' | 'rust-ztf' | 'rust-irsa'
   revision: string
   at: number
+  /** Remainder after integer UTC milliseconds, in nanoseconds. */
+  ns: number
+  axis: 'knowledge' | 'observation'
+  notices: { circularId: string; publishedAt: number }[]
   /** Exposure display cutoff within the fixed delivery snapshot at `at`. */
   observed?: number
+  observedNs?: number
   start: number
   end: number
   windowEnd: number
   fov: number
   events: CaseView[]
   markers: Sample[]
-  milestones: { label: string; at: number }[]
+  milestones: { label: string; at: number; ns?: number }[]
 }

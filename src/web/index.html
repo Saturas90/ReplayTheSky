@@ -49,6 +49,7 @@
         <button data-act="reset">Reset demo</button>
       </div>
     </header>
+    <div id="policy" role="status" hidden></div>
     <main>
       <section id="map" aria-label="Sky map" tabindex="0">
         <canvas aria-hidden="true" id="sky"></canvas>
@@ -99,13 +100,15 @@
     </main>
     <footer aria-label="Replay">
       <div id="transport">
-        <div id="buttons"></div>
+        <div>
+          <div id="buttons"></div>
+          <button id="demo" data-act="about"><i></i>Rust replay</button>
+        </div>
         <div id="time">
           <button id="dateBtn" data-act="time" title="Go to time">
             <span id="date"></span><strong id="clock"></strong>
           </button>
-          <span id="delivery">Synthetic delivery</span>
-          <button id="demo" data-act="about"><i></i>Rust replay</button>
+          <button id="delivery" data-act="mode" aria-label="Replay mode" aria-haspopup="dialog"></button>
         </div>
       </div>
       <div id="timeline">

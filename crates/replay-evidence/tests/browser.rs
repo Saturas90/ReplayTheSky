@@ -1,3 +1,5 @@
+#[path = "browser/clocks.rs"]
+mod clocks;
 #[path = "browser/irsa.rs"]
 mod irsa;
 #[path = "browser/overview.rs"]
@@ -352,7 +354,17 @@ fn observation_steps_filter_exposures_without_advancing_delivery_or_changing_sup
         "supported"
     );
     assert!(!earlier.to_string().contains("3371321755315015006"));
-    assert_eq!(full, read(format!("observed={first}&at={at}&step=next"))?);
+    // The integer milliseconds alone precede the exact exposure by 222720 ns.
+    assert_eq!(
+        earlier,
+        read(format!("observed={first}&at={at}&step=next"))?
+    );
+    assert_eq!(
+        full,
+        read(format!(
+            "set=rust-two-epochs&revision=s2&mode=synthetic&clock=received&axis=observation&observed={first}&observedNs=222720&at={at}&step=next"
+        ))?
+    );
     let before = read(format!("at={at}&observed={}", first - 1))?;
     assert_eq!(before["events"][0]["detections"], json!([]));
     assert_eq!(before["milestones"], json!([]));

@@ -44,6 +44,14 @@ Set `REPLAY_DIR` to the separate local demo data directory, or use `fixtures/ui`
 
 The preview shows two 63×63 ZTF image trios via Fink at 08:00 UTC on 22 and 26 March. If the package is missing or an image does not match, the slot explains the absence without pixels. There is no automatic synthetic replacement.
 
+## Replay mode
+
+In the Case A demo, open **Replay mode** to choose a clock policy. **Synthetic delivery** is the default and uses the simulated schedule described below. **Strict public** shows independently dated publication notices only. The exact report versions and measurement release times are unknown. **Strict received** has no verified local captures of these reports or measurements in the March period. Neither strict view establishes March availability of the report content, measurements or images.
+
+**Archive reconstruction** places the selected paraphrases at publication dates and measurements at exposure times under an explicit UTC assumption. Present-day selection bias and gaps limit this inference. It cannot establish discovery priority. Images without a proven availability bound remain unavailable. Current external report pages can include later edits. Publication notices do not prove that the current text was available then.
+
+The knowledge cutoff is inclusive. Observation chronology limits exposures within that fixed knowledge snapshot. Exact fractional times are retained in links and displayed when needed. Links and browser Back preserve mode and time. Links pinned to an earlier revision of the replay rules open the dataset chooser. These controls describe the frozen Case A demo. Workspace clock integration remains open in ISSUE-0019.
+
 ## Control modes
 
 The normal preview starts and resets at 08:01 on 22 March with the first image trio when available. The initial visible 30-hour window runs from 08:00 on 21 March to 14:00 on 22 March UTC. Five milestones run from the 13:02 alert on 21 March to 08:00 on 26 March. Left and Right on the focused timeline move one minute. **Previous change** and **Next change** jump between milestones. `npm run demo:rust:synthetic` and `npm run demo:rust:pilot` start at 04:34 with the first alert at 13:05. Synthetic test images begin at 08:05. The pilot has no pixels. Both use the same port. Stop with Ctrl+C. `npm run verify` runs the Rust checks on a separate loopback server at port 4184. The Rust server and CLI share point-1 geometry. The TypeScript probe remains available for A1. These controls do not establish historical or live availability.

@@ -10,7 +10,7 @@ use replay_evidence::core::correlation::{
 };
 use replay_evidence::core::media::{Kind, Slot, ZtfRaster, first_releases, select};
 use replay_evidence::core::sky::{Overview, SmallCircle, directions};
-use replay_evidence::core::{Delivery, Detection, Evidence, Request, TimeBasis, UtcTime};
+use replay_evidence::core::{Delivery, Detection, Evidence, Mode, Request, TimeBasis, UtcTime};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -28,20 +28,14 @@ impl Media<'_> {
         matches!(self, Self::Ztf(_))
     }
 
-    fn changes(self, cutoff: UtcTime) -> BTreeSet<i64> {
+    fn changes(self, cutoff: UtcTime) -> BTreeSet<UtcTime> {
         match self {
             Self::Pilot | Self::Ztf(None) => BTreeSet::new(),
             Self::Synthetic(images) => first_releases(images, cutoff)
-                .map(|r| r.received_at.timestamp_millis())
+                .map(|r| r.received_at)
                 .collect(),
-            Self::Ztf(Some(package)) => package
-                .changes(cutoff)
-                .map(|at| at.timestamp_millis())
-                .collect(),
-            Self::Irsa(package) => package
-                .changes(cutoff)
-                .map(|at| at.timestamp_millis())
-                .collect(),
+            Self::Ztf(Some(package)) => package.changes(cutoff).collect(),
+            Self::Irsa(package) => package.changes(cutoff).collect(),
         }
     }
 }
@@ -58,92 +52,9 @@ fn time(utc: &str) -> i64 {
         .timestamp_millis()
 }
 
-fn millis(raw: &str) -> Result<i64, Error> {
-    if !raw.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Error::BadQuery);
-    }
-    raw.parse::<i64>()
-        .ok()
-        .filter(|&n| n <= 9_007_199_254_740_991)
-        .ok_or(Error::BadQuery)
-}
-
-enum Exposure {
-    Latest,
-    Seek(i64),
-}
-
-struct Cursor<'a> {
-    at: i64,
-    observed: Option<Exposure>,
-    step: Option<&'a str>,
-}
-
-fn seek(
-    at: i64,
-    step: Option<&str>,
-    start: i64,
-    end: i64,
-    changes: impl Iterator<Item = i64>,
-) -> i64 {
-    match step {
-        Some("prev") => changes
-            .filter(|&t| start <= t && t < at)
-            .max()
-            .unwrap_or(start),
-        Some("next") => changes.filter(|&t| at < t && t <= end).min().unwrap_or(end),
-        _ => at,
-    }
-}
-
-fn cursor<'q>(
-    query: Option<&'q str>,
-    schedule: &[Delivery<'_>],
-    media: Media<'_>,
-    start: i64,
-    end: i64,
-) -> Result<Cursor<'q>, Error> {
-    let mut at = None;
-    let mut observed = None;
-    let mut step = None;
-    for pair in query.into_iter().flat_map(|q| q.split('&')) {
-        match pair.split_once('=') {
-            Some(("at", raw)) if at.is_none() => at = Some(millis(raw)?),
-            Some(("observed", raw)) if observed.is_none() => {
-                observed = Some(match raw {
-                    "latest" => Exposure::Latest,
-                    _ => Exposure::Seek(millis(raw)?),
-                });
-            }
-            Some(("step", value @ ("prev" | "next"))) if step.is_none() => step = Some(value),
-            _ => return Err(Error::BadQuery),
-        }
-    }
-    if observed.is_some()
-        && (at.is_none() || (matches!(observed, Some(Exposure::Latest)) && step.is_some()))
-    {
-        return Err(Error::BadQuery);
-    }
-    let initial = if media.is_demo() {
-        "2026-03-22T08:01:00Z"
-    } else {
-        "2026-03-22T04:34:00Z"
-    };
-    let at = at.unwrap_or_else(|| time(initial)).clamp(start, end);
-    let mut cursor = Cursor { at, observed, step };
-    // An exposure step must never consult the future delivery schedule.
-    if cursor.observed.is_some() || step.is_none() {
-        return Ok(cursor);
-    }
-    let until = if step == Some("prev") { at } else { end };
-    let cutoff = UtcTime::from_timestamp_millis(until).ok_or(Error::BadQuery)?;
-    let changes = schedule
-        .iter()
-        .map(|d| d.received_at.timestamp_millis())
-        .chain(media.changes(cutoff));
-    cursor.at = seek(at, step, start, end, changes);
-    Ok(cursor)
-}
+#[path = "clock.rs"]
+mod clock;
+use clock::{Cursor, policy, remainder};
 
 fn drawable_circle(cone: &Cone<'_>) -> bool {
     let p = cone.position;
@@ -158,7 +69,12 @@ fn instrument<'a>(cone: &'a Cone<'_>, media: Media<'_>) -> Cow<'a, str> {
     }
 }
 
-fn position(cone: &Cone<'_>, media: Media<'_>, ordinal: usize) -> Result<Value, Error> {
+fn position(
+    cone: &Cone<'_>,
+    media: Media<'_>,
+    ordinal: usize,
+    archive: bool,
+) -> Result<Value, Error> {
     let Request::Circular(number) = cone.source.request else {
         return Err(Error::InvalidFixture);
     };
@@ -169,7 +85,7 @@ fn position(cone: &Cone<'_>, media: Media<'_>, ordinal: usize) -> Result<Value, 
         "instrument": instrument(cone, media), "frame": p.frame, "raDeg": p.ra_deg, "decDeg": p.dec_deg,
         "radiusArcsec": p.radius_arcsec, "confidence": p.confidence, "circularId": number,
         "url": format!("https://gcn.nasa.gov/circulars/{number}"),
-        "availableAt": cone.source.received_at.timestamp_millis()
+        "availableAt": (!archive).then_some(cone.source.received_at.timestamp_millis())
     }))
 }
 
@@ -308,7 +224,8 @@ fn observations(
     evaluation: &Evaluation<'_>,
     selected: &Cone<'_>,
     media: Media<'_>,
-    observed: Option<i64>,
+    observed: Option<UtcTime>,
+    archive: bool,
 ) -> Result<(Vec<Value>, String), Error> {
     let mut observations = Vec::new();
     let mut explanation = String::new();
@@ -344,7 +261,7 @@ fn observations(
             return Err(Error::InvalidFixture);
         };
         let d = variant.measurement;
-        if observed.is_some_and(|t| d.observed_at.timestamp_millis() > t) {
+        if observed.is_some_and(|t| d.observed_at > t) {
             continue;
         }
         let id = &d.object_id;
@@ -387,12 +304,21 @@ fn observations(
                 previous.observed_at.format("%d %b %H:%M:%S UTC")
             ));
         }
-        let cutouts = cutouts(evaluation, d, media, &mut explanation);
+        let cutouts =
+            if archive {
+                Kind::ALL.map(|kind| json!({
+                "kind":kind.name(), "sourceUrl":ztf::cutout_url(id,&d.candid,kind),
+                "note":"Image unavailable. Historical release and capture times are unknown.",
+                "receivedAt":null, "src":null
+            }))
+            } else {
+                cutouts(evaluation, d, media, &mut explanation)
+            };
         observations.push(json!({
             "objectId": id, "candid": d.candid, "url": url, "raDeg": d.ra_deg, "decDeg": d.dec_deg,
             "band": band, "mag": d.mag,
             "magError": d.sigma_mag.ok_or(Error::InvalidFixture)?,
-            "observedAt": d.observed_at.timestamp_millis(), "availableAt": received,
+            "observedAt": d.observed_at.timestamp_millis(), "observedNs":remainder(d.observed_at), "availableAt": (!archive).then_some(received),
             "separation": comparison.separation_arcsec, "inside": comparison.inside_reported_circle,
             "assessment": candidate.assessment, "cutouts": cutouts
         }));
@@ -436,27 +362,43 @@ pub fn payload(
     } else {
         end
     };
+    // Exact exposure cutoffs supersede the millisecond-bucket rule. Older
+    // pins must show the dataset picker rather than silently lose a selection.
+    // IRSA revisions are already unique to each server process.
+    let revision = match media {
+        Media::Pilot => "p2",
+        Media::Synthetic(_) => "s2",
+        Media::Ztf(None) => "d2",
+        Media::Ztf(Some(_)) => "z2",
+        Media::Irsa(package) => package.revision(),
+    };
+    let cursor = Cursor::parse(query, schedule, media, source, revision, start, end)?;
+    let cutoff = cursor.at.utc().ok_or(Error::BadQuery)?;
+    let synthetic = cursor.mode == Mode::SyntheticReceived;
+    let archive = cursor.mode == Mode::Reconstruction;
+    let (mode, clock) = policy(cursor.mode);
     let markers = match media {
-        Media::Ztf(package) => ztf::sample_markers(package),
+        // The metadata probe for restoring links runs before a mode is
+        // authorized. Even illustrative sample markers stay out of it.
+        Media::Ztf(package) if synthetic && query != Some("at=0") => ztf::sample_markers(package),
         _ => &[],
     };
-    let Cursor { at, observed, step } = cursor(query, schedule, media, start, end)?;
-    let cutoff = UtcTime::from_timestamp_millis(at).ok_or(Error::BadQuery)?;
-    let prefix = snapshot(schedule, cutoff).map_err(|_| Error::InvalidFixture)?;
+    let prefix = if synthetic {
+        snapshot(schedule, cutoff)
+    } else {
+        cursor.archive.prefix(cursor.at)
+    }
+    .map_err(|_| Error::InvalidFixture)?;
     let evaluation = evaluate(&prefix);
     // Compute the scientific assessment once, then apply the display cursor.
-    let observed = observed.map(|cursor| {
-        let exposures = evaluation
+    let observed = cursor.observation(
+        evaluation
             .detections
             .iter()
             .filter(|row| evaluation.candidates.iter().any(|c| c.detection == row.key))
             .flat_map(|row| &row.variants)
-            .map(|v| v.measurement.observed_at.timestamp_millis());
-        match cursor {
-            Exposure::Latest => exposures.max().unwrap_or(at).clamp(start, at),
-            Exposure::Seek(t) => seek(t.clamp(start, at), step, start, at, exposures),
-        }
-    });
+            .map(|v| v.measurement.observed_at),
+    );
     // The browser renders frame tokens literally. Check even undrawn positions.
     if evaluation.cones.iter().any(|c| {
         c.position.frame.contains(['<', '>', '&', '"', '\''])
@@ -472,11 +414,19 @@ pub fn payload(
             .filter(|c| c.source == cone.source)
             .position(|c| std::ptr::eq(c.position, cone.position))
             .ok_or(Error::InvalidFixture)?;
-        position(cone, media, ordinal + 1)
+        position(cone, media, ordinal + 1, archive)
     };
     let mut events = Vec::new();
     let mut milestones = Vec::new();
-    // Only records in the received prefix can introduce a case, including a
+    let mut notices = Vec::new();
+    for (number, published) in cursor.archive.notices(cursor.at) {
+        notices.push(json!({"circularId":number,"publishedAt":published}));
+        if observed.is_none() {
+            milestones
+                .push(json!({"label":format!("GCN {number} · version unknown"),"at":published}));
+        }
+    }
+    // Only records in the eligible prefix can introduce a case, including a
     // case whose circular reports no drawable position yet.
     let mut names = BTreeSet::new();
     for entry in &prefix.entries {
@@ -490,11 +440,10 @@ pub fn payload(
         let sky = directions(name, &evaluation.cones);
         let selected = sky.preferred.filter(|c| drawable_circle(c));
         let (mut detections, explanation) = selected
-            .map(|centre| observations(&evaluation, centre, media, observed))
+            .map(|centre| observations(&evaluation, centre, media, observed, archive))
             .transpose()?
             .unwrap_or_default();
-        // Opening is the first received report, independent of publication,
-        // later refinements and the optional exposure display cursor.
+        // The opening boundary belongs to the first eligible report.
         let mut opened_at = entry.received_at.timestamp_millis();
         let mut instruments = BTreeSet::new();
         if !detections.is_empty() {
@@ -513,13 +462,16 @@ pub fn payload(
             let available = receipt.received_at.timestamp_millis();
             opened_at = opened_at.min(available);
             let step = match (media, number.as_str()) {
+                _ if archive => format!("Inferred GCN {number}"),
                 (Media::Ztf(_), "44068") => "First alert".into(),
                 (Media::Ztf(_), "44075") => "Position refined".into(),
                 (Media::Ztf(_), "44084") => "Follow-up report".into(),
                 _ => format!("GCN {number}"),
             };
             let mut label = format!("Paraphrase · {}", report.paraphrase);
-            if media.is_demo() {
+            if archive {
+                label = format!("Inferred from today's archive · {label}");
+            } else if media.is_demo() {
                 label = format!("{step} · {label}");
             }
             let mut positions = Vec::new();
@@ -540,7 +492,11 @@ pub fn payload(
                     {
                         points.push(locate(cone)?);
                     }
-                    label.push_str(&search_label(cone));
+                    if archive && matches!(cone.status, ConeStatus::Search { .. }) {
+                        label.push_str(" Local comparison within the selected archive.");
+                    } else {
+                        label.push_str(&search_label(cone));
+                    }
                 }
                 if prefix.conflicting_wxt_triggers.contains(&report.event) {
                     label.push_str(" The reported WXT trigger times disagree.");
@@ -551,7 +507,7 @@ pub fn payload(
             }
             let mut item = json!({
                 "circularId": number, "url": format!("https://gcn.nasa.gov/circulars/{number}"),
-                "label": label, "availableAt": available, "publishedAt": report.published_at.timestamp_millis(),
+                "label": label, "availableAt": (!archive).then_some(available), "publishedAt": report.published_at.timestamp_millis(),
                 "positions": positions, "points": points
             });
             if let Some(mention) = evaluation.mentions.iter().find(|m| m.source == source) {
@@ -567,11 +523,13 @@ pub fn payload(
             }
         }
 
-        if media.is_demo() {
+        if media.is_demo() || archive {
             // The UI selects the last exposure by default, independent of assessment rank.
             detections.sort_by_key(|d| d["observedAt"].as_i64());
         }
-        let mission = if media.is_demo() && !detections.is_empty() {
+        let mission = if archive {
+            "Einstein Probe · Archive inference · Present-day selection bias and gaps · Availability unknown"
+        } else if media.is_demo() && !detections.is_empty() {
             "Einstein Probe · ZTF via Fink · Simulated delivery"
         } else if matches!(media, Media::Irsa(_)) && !detections.is_empty() {
             "Einstein Probe · ZTF measurements via Fink · Synthetic delivery"
@@ -579,8 +537,13 @@ pub fn payload(
             mission
         };
         for (index, observation) in detections.iter().enumerate() {
-            if observed.is_some() {
-                milestones.push(json!({"label": "Exposure", "at": observation["observedAt"]}));
+            if observed.is_some() || archive {
+                let label = if archive {
+                    "Inferred exposure"
+                } else {
+                    "Exposure"
+                };
+                milestones.push(json!({"label": label, "at": observation["observedAt"], "ns":observation["observedNs"]}));
                 continue;
             }
             let label = match (media, index) {
@@ -616,7 +579,8 @@ pub fn payload(
             "reports": reports, "detections": detections
         }));
     }
-    if observed.is_none()
+    if synthetic
+        && observed.is_none()
         && events.iter().any(|event| {
             event["detections"]
                 .as_array()
@@ -624,8 +588,9 @@ pub fn payload(
         })
     {
         for arrival in media.changes(cutoff) {
+            let ms = arrival.timestamp_millis();
             let label = if media.is_demo() {
-                if milestones.iter().any(|m| m["at"] == arrival) {
+                if milestones.iter().any(|m| m["at"] == ms) {
                     continue;
                 }
                 "ZTF preview update"
@@ -634,25 +599,22 @@ pub fn payload(
             } else {
                 "Synthetic images"
             };
-            milestones.push(json!({"label": label, "at": arrival}));
+            let mut item = json!({"label": label, "at": ms});
+            if remainder(arrival) != 0 {
+                item["ns"] = json!(remainder(arrival));
+            }
+            milestones.push(item);
         }
     }
-    milestones.sort_by_key(|m| m["at"].as_i64());
-    // Opaque handles for this frozen input and rule set. Keep the optional
-    // local preview installation distinct from the image-free fallback.
-    let revision = match media {
-        Media::Pilot => "p1",
-        Media::Synthetic(_) => "s1",
-        Media::Ztf(None) => "d1",
-        Media::Ztf(Some(_)) => "z1",
-        Media::Irsa(package) => package.revision(),
-    };
+    milestones.sort_by_key(|m| (m["at"].as_i64(), m["ns"].as_i64()));
     let mut view = json!({
-        "at": at, "start": start, "windowEnd": window_end, "end": end, "fov": 90,
+        "mode":mode, "clock":clock, "axis":if observed.is_some(){"observation"}else{"knowledge"},
+        "notices":notices,"at": cutoff.timestamp_millis(),"ns":remainder(cutoff), "start": start, "windowEnd": window_end, "end": end, "fov": 90,
         "source": source, "revision": revision, "events": events, "markers": markers, "milestones": milestones
     });
     if let Some(t) = observed {
-        view["observed"] = json!(t);
+        view["observed"] = json!(t.timestamp_millis());
+        view["observedNs"] = json!(remainder(t));
     }
     serde_json::to_vec(&view).map_err(|_| Error::InvalidFixture)
 }

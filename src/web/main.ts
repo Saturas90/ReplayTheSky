@@ -1,5 +1,5 @@
 import './style.css'
-import type { Snapshot } from '../core/view'
+import type { Snapshot, Policy } from '../core/view'
 import { Atlas } from './atlas'
 import {
   allEvents,
@@ -14,10 +14,19 @@ import {
 } from './catalog'
 import { locationId, type Target } from './overview'
 import { SkyMap } from './map'
-import { Timeline, displayedTime, interval, type Move } from './timeline'
-import { compatible, focusControl, focusToken, linkFor, readLink } from './navigation'
+import { Timeline, displayedNs, displayedTime, interval, validStep, type Move } from './timeline'
+import {
+  linkPolicy,
+  policies,
+  policyFor,
+  requestFor,
+  focusControl,
+  focusToken,
+  linkFor,
+  readLink,
+} from './navigation'
 import { comparison, details, evidence } from './details'
-import { get, btn, esc, icon, clock, date, external, storage } from './ui'
+import { get, btn, esc, icon, clock, date, external, storage, preciseClock } from './ui'
 
 get('actions').innerHTML =
   btn('search', 'Search', 'search') + btn('settings', 'Settings', 'settings', 27)
@@ -63,7 +72,16 @@ let savedFrame = 0
 // A camera belongs to both cursors. Editing just the cutoff on an otherwise
 // valid link cannot carry a later target or zoom into the new view.
 function viewportAt() {
-  return state.observed === undefined ? String(state.at) : `${state.at}.${state.observed}`
+  return [
+    state.revision,
+    state.mode,
+    state.clock,
+    state.at,
+    state.ns,
+    state.axis,
+    state.observed,
+    state.observedNs,
+  ].join('.')
 }
 function saveView(push = false, focus = focusToken()) {
   if (!state || navigating) return
@@ -86,7 +104,11 @@ function saveView(push = false, focus = focusToken()) {
   if (atlas.active) atlas.save(p)
   sky.save(p)
   timeline.save(p)
-  if (p.has('fov') || p.has('span') || (atlas.active && (p.get('z') !== '1' || p.get('x') !== '360')))
+  if (
+    p.has('fov') ||
+    p.has('span') ||
+    (atlas.active && (p.get('z') !== '1' || p.get('x') !== '360' || p.get('y') !== '180'))
+  )
     p.set('viewportAt', viewportAt())
   if (modal.open && !['image', 'evidence'].includes(modal.dataset.kind ?? ''))
     focus = focusToken(lastFocus)
@@ -178,7 +200,7 @@ function navigationLock(locked: boolean) {
   for (const el of document.querySelectorAll<HTMLElement>('header,main,footer')) el.inert = locked
 }
 
-function navigate() {
+function clearView() {
   navigationLock(true)
   timeline.pause()
   document.getElementById('datasetPicker')?.remove()
@@ -204,12 +226,22 @@ function navigate() {
     sky.update({ ...state, events: [], markers: [] }, undefined, undefined, undefined)
     timeline.clear()
   }
-  for (const key of ['announcer', 'elapsed', 'date', 'clock', 'fixedCutoff']) get(key).textContent = ''
+  get('policy').hidden = true
+  get('delivery').removeAttribute('aria-description')
+  get('delivery').removeAttribute('title')
+  for (const key of ['policy', 'delivery', 'announcer', 'elapsed', 'date', 'clock', 'fixedCutoff'])
+    get(key).textContent = ''
+}
+
+function navigate() {
+  clearView()
   const link = readLink()
   void load(
     link
       ? {
           at: Number(link.get('at')),
+          ns: Number(link.get('ns')),
+          observedNs: Number(link.get('observedNs')),
           observed: link.has('observed') ? Number(link.get('observed')) : undefined,
         }
       : {},
@@ -262,7 +294,11 @@ function restoreLink(link: URLSearchParams) {
   // comparison, search term, dialog or focus to this earlier view.
   if (
     !requested ||
-    (link.has('viewportAt') && link.get('viewportAt') !== viewportAt()) ||
+    ((['fov', 'span', 'ra', 'dec', 'field', 'scale'].some((k) => link.has(k)) ||
+      (link.get('z') !== null &&
+        (link.get('z') !== '1' || link.get('x') !== '360' || link.get('y') !== '180')) ||
+      link.has('viewportAt')) &&
+      link.get('viewportAt') !== viewportAt()) ||
     link.getAll('compare').some((id) => !event?.fieldLayers.some((p) => p.fieldId === id)) ||
     link
       .getAll('instrument')
@@ -288,6 +324,88 @@ function restoreLink(link: URLSearchParams) {
   return true
 }
 
+function validRemainder(ns: unknown): ns is number {
+  return typeof ns === 'number' && Number.isInteger(ns) && ns >= 0 && ns < 1000000
+}
+
+function showPolicy() {
+  const choice = policyFor(state.mode, state.clock)!
+  const delivery = get('delivery')
+  delivery.textContent = choice.label
+  delivery.title = choice.label + ' · Change replay mode'
+  delivery.setAttribute('aria-description', choice.label)
+  const policy = get('policy')
+  policy.hidden = state.mode === 'synthetic'
+  policy.innerHTML = policy.hidden
+    ? ''
+    : `<b>${choice.label}</b> · ${choice.note} ` +
+      state.notices
+        .map(
+          (n) =>
+            `<span>GCN ${esc(n.circularId)} · ${date(n.publishedAt, false)} ${preciseClock(n.publishedAt)} UTC</span>`,
+        )
+        .join(' · ')
+}
+
+function choosePolicy() {
+  dialog(
+    'Replay mode',
+    `<p>Keep the current knowledge cutoff and axis. Changing mode clears selections and filters.</p>
+    <div class="choices">${policies.map((p, i) => `<button data-policy="${i}" aria-pressed="${p.mode === state.mode && p.clock === state.clock}">${p.label}</button>`).join('')}</div>
+    ${policies.map((p) => `<p><b>${p.label}</b> · ${p.note}</p>`).join('')}`,
+    'mode',
+  )
+  modal.querySelector<HTMLElement>('[aria-pressed=true]')?.focus()
+}
+
+function changePolicy(policy: Policy) {
+  if (policy.mode === state.mode && policy.clock === state.clock) return modal.close()
+  clearDialog()
+  timeline.request({
+    at: state.at,
+    ns: state.ns,
+    observed: state.observed,
+    observedNs: state.observedNs,
+    policy,
+  })
+}
+
+// Reject a mixed response as a whole. Only Rust selects the evidence prefix.
+function matchesClock(data: Snapshot) {
+  const { mode, clock, notices, markers, events, milestones, at } = data
+  const visible = (time: number, ns = 0) =>
+    Number.isSafeInteger(time) &&
+    validRemainder(ns) &&
+    (time < displayedTime(data) || (time === displayedTime(data) && ns <= displayedNs(data)))
+  if (mode !== 'synthetic' && markers.length) return false
+  if (notices.length && (mode !== 'strict' || clock !== 'public')) return false
+  if (milestones.some((m) => !visible(m.at, m.ns))) return false
+  if (mode === 'strict')
+    return (
+      events.length === 0 &&
+      milestones.every(
+        (m) => data.axis === 'knowledge' && !m.ns && notices.some((n) => n.publishedAt === m.at),
+      )
+    )
+  const available = (time: number | null) =>
+    mode === 'reconstruction' ? time === null : time !== null && time <= at
+  return events.every(
+    (e) =>
+      e.openedAt <= at &&
+      e.reports.every((r) => r.publishedAt <= at && available(r.availableAt)) &&
+      e.detections.every(
+        (d) =>
+          visible(d.observedAt, d.observedNs) &&
+          available(d.availableAt) &&
+          !d.cutouts?.some((image) =>
+            mode === 'reconstruction'
+              ? image.receivedAt !== null || image.src !== null || image.provenance
+              : image.receivedAt !== null && image.receivedAt > at,
+          ),
+      ),
+  )
+}
+
 async function readSnapshot(response: Response): Promise<Snapshot> {
   if (!response.ok) throw Error('Replay unavailable')
   const data: Snapshot = await response.json()
@@ -295,7 +413,36 @@ async function readSnapshot(response: Response): Promise<Snapshot> {
     typeof data.source !== 'string' ||
     !Object.hasOwn(replayModes, data.source) ||
     typeof data.revision !== 'string' ||
-    !data.revision
+    !data.revision ||
+    !policyFor(data.mode, data.clock) ||
+    !Array.isArray(data.notices) ||
+    data.notices.some(
+      (n) =>
+        typeof n.circularId !== 'string' ||
+        !Number.isSafeInteger(n.publishedAt) ||
+        n.publishedAt > data.at,
+    ) ||
+    !Array.isArray(data.milestones) ||
+    !Array.isArray(data.events) ||
+    !Array.isArray(data.markers) ||
+    !Number.isSafeInteger(data.start) ||
+    !Number.isSafeInteger(data.end) ||
+    !Number.isSafeInteger(data.windowEnd) ||
+    !Number.isFinite(data.fov) ||
+    !Number.isSafeInteger(data.at) ||
+    data.at < data.start ||
+    data.at > data.end ||
+    !validRemainder(data.ns) ||
+    (data.at === data.end && data.ns !== 0) ||
+    (data.observed === undefined
+      ? data.axis !== 'knowledge' || data.observedNs !== undefined
+      : data.axis !== 'observation' ||
+        !Number.isSafeInteger(data.observed) ||
+        data.observed < data.start ||
+        data.observed > data.at ||
+        !validRemainder(data.observedNs) ||
+        (data.observed === data.at && data.observedNs > data.ns)) ||
+    !matchesClock(data)
   )
     throw Error('Unknown replay dataset')
   return data
@@ -315,38 +462,73 @@ async function load(move: Move = {}, link?: URLSearchParams) {
   failedMove = undefined
   get('fault').hidden = true
   clearDialog()
+  let applying = false
   try {
+    let installed = state
+    let policy: Policy = move.policy ?? (restoring ? policies[0] : state)
     if (link) {
       // Check the installed dataset at the empty opening boundary before
       // requesting a linked cutoff. Never open a different dataset implicitly.
-      const opening = await readSnapshot(await fetch('/api/view?at=0', options))
+      installed = await readSnapshot(await fetch('/api/view?at=0', options))
       if (stale()) return
-      if (!compatible(link, opening)) return chooseDataset(opening)
+      const linked = linkPolicy(link, installed)
+      if (!linked) return chooseDataset(installed)
+      policy = linked
     }
-    const args =
-      at === undefined
-        ? ''
-        : '?at=' +
-          Math.round(at) +
-          (observed !== undefined ? '&observed=' + observed : '') +
-          (step ? '&step=' + step : '')
-    const data = await readSnapshot(await fetch('/api/view' + args, options))
+    const args = at === undefined ? '' : requestFor(installed, move, policy)
+    const response = await fetch('/api/view' + args, options)
+    if (response.status === 400 && at !== undefined && !stale()) {
+      const current = await readSnapshot(await fetch('/api/view?at=0', options))
+      if (stale()) return
+      if (current.source !== installed.source || current.revision !== installed.revision) {
+        history.replaceState(null, '', '#sky?set=unavailable')
+        navigate()
+        return
+      }
+    }
+    const data = await readSnapshot(response)
     if (stale()) return
-    if (link && !compatible(link, data)) return chooseDataset(data)
-    if (!restoring && (data.source !== state.source || data.revision !== state.revision))
+    if (
+      at !== undefined &&
+      (installed.source !== data.source ||
+        installed.revision !== data.revision ||
+        installed.start !== data.start ||
+        installed.end !== data.end ||
+        installed.windowEnd !== data.windowEnd)
+    )
       throw Error('Dataset changed')
-    if (link && data.at !== at) throw Error('Linked cutoff unavailable')
-    if (observed !== undefined && (data.at !== at || data.observed === undefined))
-      throw Error('Invalid cutoff')
+    if (
+      data.mode !== policy.mode ||
+      data.clock !== policy.clock ||
+      (observed === undefined) !== (data.observed === undefined) ||
+      !validStep(move, data) ||
+      (at !== undefined &&
+        (!step || observed !== undefined) &&
+        (data.at !== at || data.ns !== (move.ns ?? 0))) ||
+      (!step &&
+        typeof observed === 'number' &&
+        (data.observed !== observed || data.observedNs !== (move.observedNs ?? 0)))
+    )
+      throw Error('Mismatched replay')
     // A user can reopen evidence while this request is in flight.
+    applying = true
     clearDialog()
     const previous = state
     const axisChanged = (previous?.observed === undefined) !== (data.observed === undefined)
-    if (restoring || axisChanged) {
+    const changedClock = !restoring && (data.mode !== previous.mode || data.clock !== previous.clock)
+    if (restoring || axisChanged || changedClock) {
       timeline.reset(data)
     }
+    const subMillisecondRewind =
+      !restoring &&
+      displayedTime(data) === displayedTime(previous) &&
+      displayedNs(data) < displayedNs(previous)
     const rewound =
-      !restoring && (data.at < previous.at || displayedTime(data) < displayedTime(previous))
+      !restoring &&
+      (changedClock ||
+        data.at < previous.at ||
+        displayedTime(data) < displayedTime(previous) ||
+        subMillisecondRewind)
     if (
       rewound ||
       (!restoring &&
@@ -363,7 +545,15 @@ async function load(move: Move = {}, link?: URLSearchParams) {
         atlas.active = true
       }
     }
+    if (changedClock) {
+      selected = simulated = candid = locator = ''
+      expanded = false
+      open = true
+      fromSaved = false
+    }
+    if (changedClock || subMillisecondRewind) sky.reset()
     state = data
+    showPolicy()
     // A status can disappear on a forward step too, for example when a
     // proposed detection gains support. Never retain a synthetic option.
     if (
@@ -373,9 +563,7 @@ async function load(move: Move = {}, link?: URLSearchParams) {
     )
       setFilters({ ...filters, status: '' })
     get('announcer').textContent = state.milestones.at(-1)?.label ?? 'No changes at this time'
-    get('elapsed').textContent = move.skip
-      ? '+' + interval(displayedTime(data) - displayedTime(previous))
-      : ''
+    get('elapsed').textContent = move.skip ? '+' + interval(previous, data) : ''
     const valid = link && restoreLink(link)
     if (!link && !entries().some((event) => event.name === selected) && !sample()) {
       selected = entries()[0]?.name ?? ''
@@ -386,6 +574,7 @@ async function load(move: Move = {}, link?: URLSearchParams) {
     if (!current()?.detections.some((d) => d.candid === candid)) candid = ''
     timeline.update(data)
     render()
+    if (changedClock) get('delivery').focus()
     if (restoring) {
       navigationLock(false)
       if (valid) {
@@ -415,12 +604,18 @@ async function load(move: Move = {}, link?: URLSearchParams) {
     if (active) savedFrame = performance.now()
     if (link || !restoring) saveView(push)
   } catch {
-    if (stale()) return
-    timeline.pause()
-    if (!restoring) {
-      timeline.update(state)
-      // Retry one request, without the cancelled playback run's liveness check.
-      failedMove = { at, observed, step, skip: move.skip, replace: move.replace }
+    if (id !== generation || (!applying && stale())) return
+    if (applying) {
+      // A malformed nested record can still fail while painting. Discard
+      // all panels together and let Retry restore the last pinned view.
+      clearView()
+    } else {
+      timeline.pause()
+      if (!restoring) {
+        timeline.update(state)
+        // Retry one request, without the cancelled playback run's liveness check.
+        failedMove = { ...move, active: undefined }
+      }
     }
     get('fault').hidden = false
   }
@@ -531,7 +726,7 @@ function renderCatalog() {
       : 'No matching events at this time.'
   const focus = el.contains(document.activeElement) ? focusToken() : undefined
   el.innerHTML = `<div class="catalogBody"><div class="catalogHead"><h2>${onlySaved ? 'Saved' : 'Events'}</h2>
-    <span>Received by ${date(state.at)} · ${clock(state.at)} UTC</span></div>
+    <span>${state.mode === 'synthetic' ? 'Received by' : 'Cutoff'} ${date(state.at)} · ${state.mode === 'synthetic' ? clock(state.at) : preciseClock(state.at, state.ns)} UTC</span></div>
     <section aria-label="Event results"><p role="status">${list.length} of ${total} shown · ${mapped} mapped · ${list.length - mapped} unmapped</p>
     ${list.length ? listing(list, selected) : `<p class="empty">${empty}</p>`}</section>
     ${filterForm(state, filters)}</div>`
@@ -698,12 +893,13 @@ function openImage(index: number) {
 }
 function openTime() {
   const exposure = state.observed !== undefined
-  const str = (at: number) => new Date(at).toISOString().slice(0, exposure ? 23 : 16)
+  const str = (at: number) => new Date(at).toISOString().slice(0, 23)
   const end = exposure ? state.at : state.end
   dialog(
     exposure ? 'Observation time' : 'Replay time',
-    `<label class="goto">Date and time · UTC<input id="utc" type="datetime-local" step="${exposure ? '0.001' : '60'}" value="${str(displayedTime(state))}" min="${str(state.start)}" max="${str(end)}"></label>
- <div class="choices"><button data-act="go">Go to time</button><button data-jump="${end}">${date(end, false)} · ${clock(end)} UTC</button></div>
+    `<label class="goto">Date and time · UTC<input id="utc" type="datetime-local" step="0.001" value="${str(displayedTime(state))}" min="${str(state.start)}" max="${str(end)}"></label>
+ ${displayedNs(state) ? `<p>Exact cursor · ${preciseClock(displayedTime(state), displayedNs(state))} UTC. Manual seeks use milliseconds.</p>` : ''}
+ <div class="choices"><button data-act="go">Go to time</button><button data-jump="${end}" data-ns="${exposure ? state.ns : 0}">${date(end, false)} · ${exposure && state.ns ? preciseClock(end, state.ns) : clock(end)} UTC</button></div>
  <h3>Time window</h3><div class="choices"><button data-act="zoomTimeIn">Zoom in</button><button data-act="zoomTimeOut">Zoom out</button><button data-act="reset">Reset demo</button></div>
  <p>Use ← and → on the ruler to move a minute. Hold Shift to step an hour. Use + or − to zoom.</p>`,
   )
@@ -732,8 +928,8 @@ function about() {
   const optical = observation()
   const [source, description] = replayModes[state.source]
   dialog(
-    source,
-    `<p>${description} Delivery times are simulated. Historical availability and discovery priority remain unknown.</p>
+    state.mode === 'synthetic' ? source : policyFor(state.mode, state.clock)!.label,
+    `<p>${state.mode === 'synthetic' ? description + ' Delivery times are simulated. Historical availability and discovery priority remain unknown.' : policyFor(state.mode, state.clock)!.note}</p>
  <p>The sky shows directions from Earth, north up and east left. Stars and dust are illustrative.${state.markers.length ? ' Sample markers are fictional and excluded from the evidence.' : ''}</p>
  <h3>Sources available at this time</h3><div class="choices">${reports.map((r) => external(r.url, 'GCN ' + r.circularId)).join(' ')} ${optical ? external(optical.url, 'ZTF via Fink') : ''}${!reports.length && !optical ? 'No reports yet.' : ''}</div>
  <p>External archives can contain later revisions. The position comparison is geometric. Image pixels have no verified sky registration.</p>
@@ -758,8 +954,15 @@ const actions: Record<string, () => void> = {
   },
   play: () => timeline.toggle(),
   skip: () => timeline.change('next', true),
-  knowledge: () => timeline.request({ at: state.at }),
-  exposure: () => timeline.request({ at: state.at, observed: state.observed ?? 'latest' }),
+  mode: choosePolicy,
+  knowledge: () => timeline.request({ at: state.at, ns: state.ns }),
+  exposure: () =>
+    timeline.request({
+      at: state.at,
+      ns: state.ns,
+      observed: state.observed ?? 'latest',
+      observedNs: state.observedNs,
+    }),
   prev: () => timeline.change('prev'),
   next: () => timeline.change('next'),
   speed: () => popup('speeds'),
@@ -849,12 +1052,13 @@ document.addEventListener('click', (e) => {
     ['map', 'events', 'saved', 'atlas', 'returnSky', 'field', 'whole', 'evidence'].includes(d.act ?? '')
   if (deliberate) saveView(false, focusToken(el))
   if (d.act) actions[d.act]?.()
+  if (d.policy !== undefined) changePolicy(policies[Number(d.policy)])
   if (el?.id === 'noMatches') get('eventQuery').focus()
   if (d.event) choose(d.event, false, d.locator)
   if (d.sample) choose(d.sample, true)
   if (d.jump) {
     if (target.closest('article')) timeline.request({ at: Number(d.jump) })
-    else timeline.jump(Number(d.jump))
+    else timeline.jump(Number(d.jump), undefined, false, false, Number(d.ns ?? 0))
   }
   if (d.speed) {
     timeline.setSpeed(Number(d.speed))
