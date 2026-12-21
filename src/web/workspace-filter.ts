@@ -3,6 +3,21 @@ import { changeView, el, link, options, restoreControl, utc } from './workspace-
 import { states } from './workspace-decision'
 
 const fields = ['name', 'from', 'until', 'instrument', 'status']
+const modes = {
+  received: 'strict-received',
+  public: 'strict-public',
+  archive: 'reconstruction',
+} as const
+export function reportMode(query: URLSearchParams) {
+  const key = query.get('clock') ?? 'received'
+  return key === 'received' || key === 'public' || key === 'archive' ? modes[key] : undefined
+}
+
+export function timeScope(query: URLSearchParams) {
+  const scoped = new URLSearchParams()
+  for (const [key, value] of query) if (key === 'at' || key === 'clock') scoped.set(key, value)
+  return scoped
+}
 export type Display = {
   query: URLSearchParams
   pin?: string
@@ -33,7 +48,7 @@ export function readDisplay(fragment: string) {
         hideMap = true
         return false
       }
-      if (key !== 'at' && !fields.includes(key)) return true
+      if (key !== 'at' && key !== 'clock' && !fields.includes(key)) return true
       if (query.has(key)) return true
       const value = new URLSearchParams(part).get(key)
       if (!value) return true
@@ -49,29 +64,34 @@ function timeInput(value: string) {
   input.type = 'text'
   input.value = value
   input.placeholder = 'YYYY-MM-DD'
-  input.maxLength = 30
+  input.maxLength = 64
   input.spellcheck = false
   input.addEventListener('input', () => input.setCustomValidity(''))
   return input
 }
 
-// Preserve the receipt clock's full fractional precision. A date alone
+// Preserve the selected clock's full fractional precision. A date alone
 // selects the whole UTC day when used as both range endpoints.
 function instant(input: HTMLInputElement, end = false) {
   let text = input.value.trim().replace(' ', 'T').replace(/Z$/, '')
-  if (text.length === 10) text += end ? 'T23:59:59.999999999' : 'T00:00:00'
+  const dayEnd = end && text.length === 10
+  if (text.length === 10) text += 'T00:00:00'
   if (text.length === 16) text += ':00'
   const whole = text.slice(0, 19)
-  const date = new Date(whole + 'Z')
+  // Date has no leap seconds. Validate the civil day here and let the
+  // pinned Rust conversion check the exact UTC instant, including :60.
+  const civil = whole.replace(/T23:59:60$/, 'T23:59:59')
+  const date = new Date(civil + 'Z')
   if (
     !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?$/.test(text) ||
     !Number.isFinite(date.getTime()) ||
-    date.toISOString().slice(0, 19) !== whole
+    date.toISOString().slice(0, 19) !== civil
   ) {
     input.setCustomValidity('Enter a UTC date or timestamp, for example 2026-03-22T08:01:00Z.')
     input.reportValidity()
     return
   }
+  if (dayEnd) return text.slice(0, 10)
   const fraction = text.slice(20).replace(/0+$/, '')
   return whole + (fraction ? '.' + fraction.padEnd(Math.ceil(fraction.length / 3) * 3, '0') : '') + 'Z'
 }
@@ -85,14 +105,24 @@ function labelled(name: string, field: HTMLElement) {
 export function clock(snapshot: Received, event?: string, savedAt?: string) {
   const { cases, display, revision } = snapshot
   const editor = el('details', '', 'event-clock')
-  const summary = el('summary', (savedAt ? 'Report cutoff · ' : 'Received by ') + utc(cases.cutoff))
+  const label = {
+    'strict-received': savedAt ? 'Report cutoff · ' : 'Received by ',
+    'strict-public': 'Public by ',
+    reconstruction: 'Archive reconstruction · ',
+  }[cases.mode]
+  const summary = el('summary', label + utc(cases.cutoff))
   if (savedAt) summary.append(el('small', 'Fink received · ' + utc(savedAt)))
   restoreControl('cutoff', summary)
   const form = el('form')
+  const mode = el('select')
+  mode.add(new Option('Strict received', 'received'))
+  mode.add(new Option('Strict public', 'public'))
+  mode.add(new Option('Archive reconstruction', 'archive'))
+  mode.value = display.query.get('clock') ?? 'received'
   const input = timeInput(cases.cutoff)
   input.required = true
   const apply = el('button', 'View reports')
-  form.append(labelled('Report cutoff · UTC', input), apply)
+  form.append(labelled('Replay mode', mode), labelled('Report cutoff · UTC', input), apply)
   form.addEventListener('submit', (e) => {
     e.preventDefault()
     const at = instant(input)
@@ -100,16 +130,24 @@ export function clock(snapshot: Received, event?: string, savedAt?: string) {
     // Refit from this prefix alone. A prior search or lookup could itself
     // name a future-only object or instrument.
     const query = new URLSearchParams({ at })
+    if (mode.value !== 'received') query.set('clock', mode.value)
     changeView(
       '#revision=' +
         revision +
         options({ ...display, query }) +
-        (event && !display.pin ? '&event=' + event : ''),
+        (event && !display.pin && reportMode(query) === cases.mode ? '&event=' + event : ''),
       'cutoff',
     )
     editor.open = false
   })
-  editor.append(summary, form, el('small', 'Changing time clears filters and any Fink selection.'))
+  editor.append(
+    summary,
+    form,
+    el(
+      'small',
+      'Changing time clears filters and any Fink selection. UTC conversion · ' + snapshot.timeVersion,
+    ),
+  )
   editor.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && editor.open) {
       event.stopPropagation()
@@ -160,8 +198,7 @@ export function filters(snapshot: Received, base: string, signal: AbortSignal) {
   ])
   const apply = el('button', 'Apply')
   restoreControl('filters', apply)
-  const clear = new URLSearchParams()
-  if (query.has('at')) clear.set('at', query.get('at')!)
+  const clear = timeScope(query)
   const href = (query: URLSearchParams) => base + options({ ...display, query })
   const more = el('details')
   const extra = el('div', '', 'filter-options')
@@ -194,7 +231,11 @@ export function filters(snapshot: Received, base: string, signal: AbortSignal) {
     const lower = from.value.trim() ? instant(from) : ''
     const upper = until.value.trim() ? instant(until, true) : ''
     if (lower === undefined || upper === undefined) return
-    if (lower && upper && lower.slice(0, -1) > upper.slice(0, -1)) {
+    if (
+      lower &&
+      upper &&
+      (upper.length === 10 ? lower.slice(0, 10) > upper : lower.slice(0, -1) > upper.slice(0, -1))
+    ) {
       until.setCustomValidity('The end must be at or after the start.')
       until.reportValidity()
       return

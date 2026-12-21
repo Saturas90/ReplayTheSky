@@ -1,5 +1,5 @@
 import type { Anchor, Received } from './workspace'
-import { coordinates, el, link, reportRoute, utc } from './workspace-dom'
+import { coordinates, el, link, reportId, reportRoute, utc } from './workspace-dom'
 import { inspect, route } from './workspace-fink'
 
 export const states = {
@@ -58,7 +58,7 @@ export function citation(
   const report = snapshot.cases.reports[index]
   const { number, version } = report
   // The lookup's bytes may differ from this edition's later representative.
-  const sha256 = original?.evaluation.scope.reportSha256 ?? report.sha256
+  const sha256 = original?.evaluation.scope.reportSha256 ?? reportId(report)
   const { links, withdrawals } = snapshot.assessment
   const anchor =
     claim === null

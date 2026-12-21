@@ -7,7 +7,7 @@ use replay_evidence::core::{
     Delivery, Request, UtcTime,
     assessment::State,
     events::{EventFilter, Kind},
-    reports::Detail,
+    reports::{Detail, ReportClock},
 };
 use serde_json::{Value, json};
 #[path = "support/database.rs"]
@@ -76,6 +76,67 @@ fn latest(store: &SqliteStore<Circulars>) -> EventView {
         .latest_events(&EventFilter::default())
         .unwrap()
         .unwrap()
+}
+
+#[test]
+fn archive_search_and_decisions_exclude_later_editions_wrappers_and_conflicts() -> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut original = source(1, 1, EP, &format!("{POINT} {SUPPORT}"));
+        original["createdOn"] = json!(at(1).timestamp_millis());
+        let first = import(&mut store, 10, &original);
+        let filter = EventFilter {
+            from: Some(at(1)),
+            until: Some(at(1)),
+            name: "ZTFtest".into(),
+            ..Default::default()
+        };
+        let read = |s: &SqliteStore<Circulars>, pin: &str, t| {
+            s.events_on(pin, t, ReportClock::Archive, None, &filter)
+        };
+        let initial = read(&store, &first, at(2))?;
+        assert_eq!(initial.event_index.visible, [0]);
+        assert_eq!(initial.assessed.assessment.decisions[0].at, at(1));
+        let mut expected = serde_json::to_value(initial)?;
+        original["eventId"] = json!("later group");
+        original["other"] = json!("wrapper");
+        import(&mut store, 11, &original);
+        let mut later = source(
+            1,
+            1,
+            GRB,
+            "GRB 260321B: SVOM/VT RA 25 deg, Dec 42 deg (J2000).",
+        );
+        later["createdOn"] = json!(at(1).timestamp_millis());
+        later["editedOn"] = json!(at(3).timestamp_millis());
+        let last = import(&mut store, 12, &later);
+        expected["revision"] = json!(last);
+        let conflict = read(&store, &last, at(3))?;
+        assert!(
+            conflict
+                .assessed
+                .view
+                .cases
+                .reports
+                .iter()
+                .all(|r| r.has_alternatives)
+        );
+        let inputs = store.read(&last, at(12))?;
+        for input in &inputs[1..] {
+            std::fs::remove_file(dir.join("blobs").join(&input.sha256))?;
+        }
+        assert_eq!(serde_json::to_value(read(&store, &last, at(2))?)?, expected);
+        let db = rusqlite::Connection::open(dir.join("evidence.sqlite3"))?;
+        db.execute(
+            "DELETE FROM members WHERE revision=? AND operation=?",
+            [&last, &inputs[0].operation],
+        )?;
+        assert!(matches!(
+            read(&store, &last, at(2)),
+            Err(StoreError::Unavailable)
+        ));
+        Ok(())
+    })
 }
 
 #[test]
@@ -644,9 +705,12 @@ fn a_concurrent_publication_or_damaged_evidence_cannot_move_the_local_visit() ->
         }
         let review = latest(&reader);
         assert_eq!(review.visit.unwrap().changes.len(), 2);
-        let damaged = dir
-            .join("blobs")
-            .join(&review.assessed.view.cases.reports[2].sha256);
+        let damaged = dir.join("blobs").join(
+            &review.assessed.view.cases.reports[2]
+                .receipt()
+                .ok_or("missing receipt")?
+                .sha256,
+        );
         let bytes = std::fs::read(&damaged)?;
         std::fs::write(&damaged, "broken")?;
         assert_eq!(

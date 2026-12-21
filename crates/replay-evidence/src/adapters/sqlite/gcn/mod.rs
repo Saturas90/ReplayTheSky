@@ -7,11 +7,34 @@ mod schedule;
 use super::{Circulars, SqliteStore, digest, files, nonce, timestamp};
 use crate::adapters::circulars::archive;
 use crate::app::gcn::*;
-use crate::app::{MAX_DATA_BYTES, Pipeline, Repository, Result, Retention, Status, StoreError};
+use crate::app::{
+    MAX_DATA_BYTES, Pipeline, Profile, Repository, Result, Retention, Status, StoreError,
+};
 use crate::core::{Delivery, Request as Evidence, UtcTime};
 use journal::{Captured, Journal};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::fs::File;
+
+pub(super) use journal::public_capture;
+
+pub(super) fn receipt_profile(mode: Mode) -> Profile {
+    match mode {
+        Mode::Live => Circulars::PROFILE,
+        Mode::Synthetic => Profile {
+            mode: "synthetic-received",
+            ..Circulars::PROFILE
+        },
+    }
+}
+
+// Before scripted stores had a separate profile the checked checkpoint
+// already bound every GCN action in the store to a single provider mode.
+pub(super) fn check_profile(db: &Connection, profile: &Profile) -> Result<()> {
+    if Journal::load(db)?.is_some_and(|s| receipt_profile(s.run.mode).mode != profile.mode) {
+        return Err(StoreError::DifferentProfile);
+    }
+    Ok(())
+}
 
 impl SqliteStore<Circulars> {
     // A published revision already satisfied the evaluation limits. A file
@@ -39,6 +62,14 @@ impl SqliteStore<Circulars> {
         {
             return Err(StoreError::InvalidOperation);
         }
+        let mode = source.mode();
+        if !self
+            .db
+            .prepare("SELECT 1 FROM profile WHERE singleton=1 AND mode=?")?
+            .exists([receipt_profile(mode).mode])?
+        {
+            return Err(StoreError::DifferentProfile);
+        }
         let path = self
             .dir
             .parent()
@@ -63,7 +94,7 @@ impl SqliteStore<Circulars> {
         let now = source.now();
         timestamp(now)?;
         if let Some(state) = &mut saved {
-            if state.run.mode != source.mode() || now < state.received_at() {
+            if state.run.mode != mode || now < state.received_at() {
                 return Err(StoreError::InvalidOperation);
             }
             if state.captured.is_some() {
@@ -122,7 +153,7 @@ impl SqliteStore<Circulars> {
         };
         let run = Run {
             id: nonce(&self.db)?,
-            mode: source.mode(),
+            mode,
             started_at: now,
             discovery,
             selected,

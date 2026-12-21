@@ -68,7 +68,11 @@ fn indexed(run: &Run) -> Result<&[Measurement]> {
 
 impl Stored {
     pub fn at(&self) -> Result<UtcTime> {
-        instant(&self.received_at)
+        // The reply may have crossed table expiry after a valid request.
+        // Preserve the receipt, but never publish it as strict evidence.
+        let at = instant(&self.received_at)?;
+        Tai::from_utc(at).ok_or(StoreError::Unavailable)?;
+        Ok(at)
     }
 
     pub fn retry(&self) -> Result<Option<UtcTime>> {

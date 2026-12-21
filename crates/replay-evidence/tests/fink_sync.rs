@@ -11,6 +11,7 @@ use replay_evidence::core::{
     UtcTime,
     events::EventFilter,
     lookup::{Lookup, PageState, Synthetic},
+    reports::Availability,
 };
 use rusqlite::Connection;
 use serde_json::json;
@@ -44,14 +45,22 @@ fn selected(store: &mut SqliteStore<Circulars>, body: &str) -> (String, String) 
         .revision
         .unwrap();
     let view = store.reconciled_cases(&revision, at("04:35:00")).unwrap();
-    (
-        revision,
-        view.cases.reports.into_iter().next().unwrap().sha256,
-    )
+    let receipt = view
+        .cases
+        .reports
+        .into_iter()
+        .next()
+        .and_then(|r| match r.availability {
+            Availability::Received(receipt) => Some(receipt),
+            Availability::Release { .. } => None,
+        })
+        .unwrap();
+    (revision, receipt.sha256)
 }
 
 struct Script {
     clock: UtcTime,
+    response_time: Option<UtcTime>,
     replies: VecDeque<Reply>,
     calls: Vec<(String, u32)>,
     validators: Vec<Option<String>>,
@@ -61,6 +70,7 @@ impl Script {
     fn new<const N: usize>(time: &str, replies: [Reply; N]) -> Self {
         Self {
             clock: at(time),
+            response_time: None,
             replies: replies.into(),
             calls: vec![],
             validators: vec![],
@@ -74,6 +84,9 @@ impl Transport for Script {
     }
     fn fetch(&mut self, request: Request<'_>) -> Reply {
         assert_eq!(request.timeout.as_secs(), 10);
+        if let Some(at) = self.response_time {
+            self.clock = at;
+        }
         let query = match request.query {
             Lookup::Cone(_) => "cone",
             Lookup::History(object) => object.as_str(),
@@ -93,6 +106,31 @@ fn page(text: &str) -> Reply {
         synthetic: None,
         validator: None,
     }
+}
+
+#[test]
+fn a_reply_crossing_table_expiry_is_retained_without_a_strict_publication() -> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let (revision, report) = selected(&mut store, POSITION);
+        let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
+        let mut source = Script::new("08:00:00", [page("[]")]);
+        source.clock = "2027-06-27T23:59:59.999999999Z".parse()?;
+        source.response_time = Some("2027-06-28T00:00:00Z".parse()?);
+        assert!(sync.refresh(&mut source).is_err());
+        assert_eq!(source.calls.len(), 1);
+        let before = sync.latest()?.ok_or("lost refresh")?;
+        assert!(before.attempts.is_empty());
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            std::fs::read(
+                dir.join("blobs")
+                    .join(format!("{:x}", Sha256::digest(b"[]")))
+            )?,
+            b"[]"
+        );
+        Ok(())
+    })
 }
 
 #[test]
@@ -116,7 +154,15 @@ fn fresh_cone_after_empty_without_a_named_report_keeps_both_views() -> TestResul
         assert_eq!(found.counts.accepted, 1);
         assert_eq!(found.revision, revision);
         assert_eq!(found.evaluation["scope"]["reportSha256"], report);
+        let mut expired = Script::new("08:00:00", [page("[]")]);
+        expired.clock = "2027-06-28T00:00:00Z".parse()?;
+        assert!(sync.refresh(&mut expired).is_err());
+        assert!(sync.retry(&found.handle, &mut expired).is_err());
+        assert!(expired.calls.is_empty());
         drop(sync);
+        let mut view = store.reconciled_cases(&revision, at("04:35:00"))?;
+        view.cases.cutoff = expired.clock;
+        assert!(replay_evidence::adapters::fink::plan(&view, &report).is_err());
         drop(store);
         let store = SqliteStore::open(dir, Circulars)?;
         let sync = store.fink(&revision, &report, Mode::Synthetic)?;
@@ -469,7 +515,10 @@ fn damaged_evidence_and_schema_drift_are_unavailable_while_circulars_stay_readab
             ));
         }
         assert_eq!(
-            store.cases(&revision, at("04:35:00"))?.reports[0].sha256,
+            store.cases(&revision, at("04:35:00"))?.reports[0]
+                .receipt()
+                .ok_or("missing receipt")?
+                .sha256,
             report
         );
         Ok(())
@@ -618,13 +667,13 @@ fn same_detection_across_report_and_revision_can_only_oppose_the_current_measure
             .import_circular(at("04:36:00"), source.to_string().as_bytes(), None)?
             .revision
             .unwrap();
-        let other = store
-            .cases(&next, at("04:36:00"))?
+        let cases = store.cases(&next, at("04:36:00"))?;
+        let other = cases
             .reports
-            .pop()
-            .unwrap()
-            .sha256;
-        let mut named = store.fink(&next, &other, Mode::Synthetic)?;
+            .last()
+            .and_then(|r| r.receipt())
+            .ok_or("missing receipt")?;
+        let mut named = store.fink(&next, &other.sha256, Mode::Synthetic)?;
         let changed = row(FIRST).replace("19.699455", "19.7");
         let before = named.refresh(&mut Script::new("07:00:00", [page(&changed)]))?;
         assert!(before.previous_variants.is_empty());
@@ -638,7 +687,7 @@ fn same_detection_across_report_and_revision_can_only_oppose_the_current_measure
         assert_eq!(named.read(&before.handle)?.evaluation, before.evaluation);
         assert!(named.read(&first.handle).is_err());
         let live = store
-            .fink(&next, &other, Mode::Live)?
+            .fink(&next, &other.sha256, Mode::Live)?
             .refresh(&mut Script::new("10:00:00", [page(&changed)]))?;
         assert!(live.previous_variants.is_empty());
         let new_revision = store
@@ -943,17 +992,17 @@ fn conflicts_arriving_between_history_pages_cannot_strand_success_or_failure() -
                 .import_circular(at("08:30:00"), source.to_string().as_bytes(), None)?
                 .revision
                 .unwrap();
-            let hash = store
-                .cases(&other, at("08:30:00"))?
+            let cases = store.cases(&other, at("08:30:00"))?;
+            let receipt = cases
                 .reports
-                .pop()
-                .unwrap()
-                .sha256;
+                .last()
+                .and_then(|r| r.receipt())
+                .ok_or("missing receipt")?;
             // Either a separate search or the last page itself supplies
             // the contradiction that puts the comparisons over budget.
             if expected != Outcome::Accepted {
                 store
-                    .fink(&other, &hash, Mode::Synthetic)?
+                    .fink(&other, &receipt.sha256, Mode::Synthetic)?
                     .refresh(&mut Script::new("09:00:00", [page(&changed)]))?;
             }
             let stopped = sync.retry(&before.handle, &mut Script::new("10:00:00", [last]))?;
@@ -980,7 +1029,7 @@ fn conflicts_arriving_between_history_pages_cannot_strand_success_or_failure() -
                 assert_eq!(history["pages"][1]["detections"][0]["mag"], "19.7");
                 assert_eq!(history["nextPage"], json!(null));
                 let later = store
-                    .fink(&other, &hash, Mode::Synthetic)?
+                    .fink(&other, &receipt.sha256, Mode::Synthetic)?
                     .refresh(&mut Script::new("11:00:00", [page(&one)]))?;
                 assert_eq!(later.previous_variants[0].handle, stopped.handle);
                 assert_eq!(later.evaluation["conflictingCandids"], json!([FIRST]));
@@ -1042,6 +1091,39 @@ fn unchecked_witnesses_cannot_turn_into_accepted_detections_on_resume() -> TestR
         assert_eq!(replay.evaluation, stopped.evaluation);
         Ok(())
     })
+}
+
+#[test]
+fn unsupported_trigger_dates_cannot_establish_exposure_order() -> TestResult {
+    for day in ["1971-12-31", "2027-06-28"] {
+        with_scratch(|dir| {
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            let body = format!("{POSITION} EP260321a: WXT trigger 01:00:00 UTC on {day}.");
+            let (revision, report) = selected(&mut store, &body);
+            let saved =
+                store
+                    .fink(&revision, &report, Mode::Synthetic)?
+                    .refresh(&mut Script::new(
+                        "08:00:00",
+                        [page(CONE), controlled(FIRST, PageState::Last)],
+                    ))?;
+            let pin = LookupPin {
+                revision: &revision,
+                report_sha256: &report,
+                mode: Mode::Synthetic,
+                handle: &saved.handle,
+            };
+            let view = store.assessed_cases(&revision, at("08:00:00"), Some(pin))?;
+            let decision = &view.assessment.decisions[0];
+            assert_eq!(
+                decision.observations[0].timing,
+                replay_evidence::core::correlation::Timing::Unresolved
+            );
+            assert_eq!(decision.state, Unresolved);
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -1123,6 +1205,37 @@ fn pinned_rows_reassess_a_shifted_position_without_claiming_another_search() -> 
                 .assessed_cases(&revision, at("08:00:00"), pin)?
                 .assessment
         );
+        let db = Connection::open(dir.join("evidence.sqlite3"))?;
+        db.execute(
+            "UPDATE revisions SET cutoff=(SELECT cutoff FROM revisions WHERE handle=?) WHERE handle=?",
+            [&revision, &last],
+        )?;
+        assert!(matches!(
+            store.fink(&last, &report, Mode::Synthetic),
+            Err(StoreError::Unavailable)
+        ));
+        assert!(matches!(
+            store.saved_fink(&last, &report, Mode::Synthetic, None),
+            Err(StoreError::Unavailable)
+        ));
+        assert_eq!(
+            store.assessed_cases(&last, at("08:00:00"), pin)?.assessment,
+            original
+        );
+        // Even a matching truncated evaluation and member list must not
+        // erase the later origins of this publication.
+        db.execute(
+            "DELETE FROM members WHERE revision=? AND operation NOT IN (SELECT operation FROM members WHERE revision=?)",
+            [&last, &revision],
+        )?;
+        db.execute(
+            "UPDATE revisions SET evaluation=(SELECT evaluation FROM revisions WHERE handle=?) WHERE handle=?",
+            [&revision, &last],
+        )?;
+        assert!(matches!(
+            store.fink(&last, &report, Mode::Synthetic),
+            Err(StoreError::Unavailable)
+        ));
         Ok(())
     })
 }
@@ -1216,14 +1329,15 @@ fn the_named_attachment_survives_a_withdrawn_nomination_without_becoming_a_spati
             .reports
             .pop()
             .unwrap();
-        let mut sync = store.fink(&revision, &report.sha256, Mode::Synthetic)?;
+        let receipt = report.receipt().ok_or("missing receipt")?;
+        let mut sync = store.fink(&revision, &receipt.sha256, Mode::Synthetic)?;
         let saved = sync.refresh(&mut Script::new(
             "08:00:00",
             [controlled(FIRST, PageState::Last)],
         ))?;
         let pin = Some(LookupPin {
             revision: &revision,
-            report_sha256: &report.sha256,
+            report_sha256: &receipt.sha256,
             mode: Mode::Synthetic,
             handle: &saved.handle,
         });
@@ -1340,7 +1454,10 @@ fn a_new_canonical_representative_preserves_the_original_raw_lookup_pin() -> Tes
             .unwrap();
         let reports = store.cases(&latest, at("08:00:00"))?.reports;
         assert_eq!(reports.len(), 1);
-        assert_ne!(reports[0].sha256, report);
+        assert_ne!(
+            reports[0].receipt().ok_or("missing receipt")?.sha256,
+            report
+        );
         let view = store.assessed_cases(&latest, at("08:00:00"), pin)?;
         assert_eq!(view.lookup_report, Some(0));
         assert_eq!(

@@ -5,7 +5,12 @@ use replay_evidence::adapters::{circulars::Circulars, sqlite::SqliteStore};
 use replay_evidence::app::gcn::*;
 use replay_evidence::app::{MAX_DATA_BYTES, Rejection, StoreError};
 use replay_evidence::app::{Repository, Retention, Status};
-use replay_evidence::core::{Delivery, Request as Evidence, UtcTime};
+use replay_evidence::core::{
+    Delivery, Request as Evidence, UtcTime,
+    events::EventFilter,
+    reconciliation::Status::{Current, Earlier},
+    reports::ReportClock::{Archive, Public},
+};
 use rusqlite::Connection;
 use std::time::Duration;
 
@@ -61,15 +66,20 @@ fn page(page: ArchivePage, ids: &[&str]) -> String {
 struct Script<F> {
     at: UtcTime,
     script: F,
+    mode: Mode,
 }
 
 fn script<F: FnMut(Fetch<'_>) -> Reply>(at: UtcTime, script: F) -> Script<F> {
-    Script { at, script }
+    Script {
+        at,
+        script,
+        mode: Mode::Synthetic,
+    }
 }
 
 impl<F: FnMut(Fetch<'_>) -> Reply> Transport for Script<F> {
     fn mode(&self) -> Mode {
-        Mode::Synthetic
+        self.mode
     }
     fn now(&self) -> UtcTime {
         self.at
@@ -80,16 +90,467 @@ impl<F: FnMut(Fetch<'_>) -> Reply> Transport for Script<F> {
     }
 }
 
+// Exercise the live journal format with controlled bytes and no HTTP.
+fn recorded(at: UtcTime, bytes: &[u8]) -> impl Transport + '_ {
+    let mut transport = script(at, move |_| data(bytes));
+    transport.mode = Mode::Live;
+    transport
+}
+
+fn replace_attempts(db: &Connection, receipt: &str, data: &[u8]) -> rusqlite::Result<usize> {
+    use sha2::{Digest, Sha256};
+    db.execute(
+        "UPDATE gcn_attempts SET data=?,sha256=? WHERE receipt=?",
+        rusqlite::params![data, format!("{:x}", Sha256::digest(data)), receipt],
+    )
+}
+
+#[test]
+fn edition_dates_and_out_of_order_receipts_rebuild_independent_event_histories() -> TestResult {
+    with_scratch(|dir| {
+        let at = |s: &str| format!("2026-12-16T{s}Z").parse::<UtcTime>();
+        let created = at("12:09:04.400")?;
+        let edited = at("13:08:16.224")?;
+        let one_ns = chrono::TimeDelta::nanoseconds(1);
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let report = |v, edit: Option<UtcTime>, group| {
+            serde_json::to_vec(&serde_json::json!({
+                "circularId":46458,"version":v,"subject":"GRB 261216B","format":"text/plain",
+                "body":"GRB 261216B: SVOM/VT RA 303.73743 deg, Dec 81.77884 deg (J2000).",
+                "createdOn":created.timestamp_millis(),"editedOn":edit.map(|t|t.timestamp_millis()),
+                "eventId":group, "laterField":true,
+            }))
+        };
+        let v2 = report(2, Some(edited), "later group")?;
+        let v1 = report(1, None, "first group")?;
+        let first = store.import_gcn(select(&["46458"]), &mut recorded(at("13:20:00")?, &v2))?;
+        let pin = first.run.revision.ok_or("missing v2")?;
+        let filter = EventFilter::default();
+        let missing = store.events_on(&pin, at("12:30:00")?, Public, None, &filter)?;
+        assert!(missing.assessed.view.cases.reports.is_empty());
+        assert!(missing.event_index.rows.is_empty());
+        let prior = store.import_gcn(Action::Resume, &mut recorded(at("13:25:00")?, &v1))?;
+        let prior = prior.run.attempts.last().ok_or("missing v1 attempt")?;
+        let again = store.import_gcn(select(&["46458"]), &mut recorded(at("13:30:00")?, &v2))?;
+        let revision = again.run.revision.ok_or("missing v1")?;
+        store.acknowledge_events(&revision)?;
+        let run = store.published_run(&revision)?;
+        let early = store.events_on(&pin, at("12:30:00")?, Public, None, &filter)?;
+        assert_eq!(serde_json::to_value(missing)?, serde_json::to_value(early)?);
+        for (t, versions) in [
+            ("13:15:00", vec![]),
+            ("13:21:00", vec![Current]),
+            ("13:31:00", vec![Current, Earlier]),
+        ] {
+            let view = store
+                .events_at(&revision, at(t)?, None, &filter)?
+                .assessed
+                .view;
+            assert_eq!(view.reconciliation.versions, versions);
+            assert_eq!(
+                view.cases
+                    .reports
+                    .first()
+                    .and_then(|r| r.version.as_deref()),
+                (!versions.is_empty()).then_some("2")
+            );
+        }
+        for clock in [Public, Archive] {
+            let read = |t| store.events_on(&revision, t, clock, None, &filter);
+            assert!(
+                read(created - one_ns)?
+                    .assessed
+                    .view
+                    .cases
+                    .reports
+                    .is_empty()
+            );
+            let initial = read(created)?;
+            assert!(initial.visit.is_none());
+            assert_eq!(initial.event_index.mapped, 1);
+            assert_eq!(initial.assessed.assessment.events[0].opened_at, created);
+            let old = &initial.assessed.view.cases.reports[0];
+            assert_eq!(old.version.as_deref(), Some("1"));
+            assert!(old.receipt().is_none() && old.group_hint.is_none());
+            assert!(!serde_json::to_string(&initial)?.contains("unrecognized field"));
+            let changed = read(edited)?.assessed.view;
+            assert_eq!(changed.reconciliation.versions, [Earlier, Current]);
+            assert_ne!(
+                changed.cases.reports[0].payload_sha256,
+                changed.cases.reports[1].payload_sha256
+            );
+            assert_eq!(changed.reconciliation.work[1].at, edited);
+            let before = serde_json::to_value(read(edited - one_ns)?)?;
+            let path = dir.join("blobs").join(
+                first.run.attempts[0]
+                    .sha256
+                    .as_deref()
+                    .ok_or("missing hash")?,
+            );
+            std::fs::write(&path, "changed")?;
+            assert_eq!(serde_json::to_value(read(edited - one_ns)?)?, before);
+            std::fs::remove_file(&path)?;
+            assert_eq!(serde_json::to_value(read(edited - one_ns)?)?, before);
+            assert!(matches!(read(edited), Err(StoreError::Unavailable)));
+            std::fs::write(&path, &v2)?;
+            let db = Connection::open(dir.join("evidence.sqlite3"))?;
+            let original = &first.run.attempts[0];
+            let change_creation = |stamp: &str| {
+                db.execute(
+                    "UPDATE versions SET published_at=? WHERE identity='2'",
+                    [stamp],
+                )
+            };
+            assert_eq!(change_creation("2026-12-16T12:bad")?, 1);
+            assert_eq!(serde_json::to_value(read(edited - one_ns)?)?, before);
+            assert!(matches!(read(edited), Err(StoreError::Unavailable)));
+            change_creation(&created.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))?;
+            for table in ["deliveries", "receipts", "report_origins"] {
+                let change = |stamp: &str| {
+                    db.execute(
+                        &format!("UPDATE {table} SET received_at=? WHERE operation=?"),
+                        [stamp, &original.handle],
+                    )
+                };
+                assert_eq!(change("broken")?, 1);
+                assert_eq!(serde_json::to_value(read(edited - one_ns)?)?, before);
+                assert!(matches!(read(edited), Err(StoreError::Unavailable)));
+                change(
+                    &original
+                        .received_at
+                        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+                )?;
+            }
+            if clock == Public {
+                // v2 was fetched first. Damage to its reference or data must
+                // neither mask the later v1 fetch nor substitute a repeat.
+                let (serial, data): (i64, Vec<u8>) = db.query_row(
+                    "SELECT serial,data FROM gcn_attempts ORDER BY serial LIMIT 1",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )?;
+                let change = |receipt: &str, bytes: &[u8]| {
+                    db.execute(
+                        "UPDATE gcn_attempts SET receipt=?, data=? WHERE serial=?",
+                        rusqlite::params![receipt, bytes, serial],
+                    )
+                };
+                for (id, body) in [
+                    (&prior.handle, data.as_slice()),
+                    (&original.handle, b"broken"),
+                ] {
+                    assert_eq!(change(id, body)?, 1);
+                    assert_eq!(serde_json::to_value(read(edited - one_ns)?)?, before);
+                    assert!(matches!(read(edited), Err(StoreError::Unavailable)));
+                }
+                change(&original.handle, &data)?;
+            }
+            let point_origin_at = |payload: &str| {
+                db.execute(
+                    "UPDATE report_origins SET payload_sha256=? WHERE operation=?",
+                    [payload, &prior.handle],
+                )
+            };
+            assert_eq!(
+                point_origin_at(&changed.cases.reports[1].payload_sha256)?,
+                1
+            );
+            assert!(
+                read(created - one_ns)?
+                    .assessed
+                    .view
+                    .cases
+                    .reports
+                    .is_empty()
+            );
+            assert!(matches!(read(created), Err(StoreError::Unavailable)));
+            point_origin_at(&old.payload_sha256)?;
+            for (change, stamp) in [
+                ("UPDATE versions SET edited_at=? WHERE identity='2'", edited),
+                (
+                    "UPDATE versions SET published_at=? WHERE identity='1'",
+                    created,
+                ),
+            ] {
+                assert_eq!(db.execute(change, [None::<String>])?, 1);
+                if stamp == edited {
+                    assert_eq!(serde_json::to_value(read(edited - one_ns)?)?, before);
+                }
+                assert!(matches!(read(edited), Err(StoreError::Unavailable)));
+                db.execute(
+                    change,
+                    [stamp.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)],
+                )?;
+            }
+            db.execute(
+                "UPDATE versions SET identity_kind='unordered' WHERE identity='2'",
+                [],
+            )?;
+            assert!(matches!(read(edited), Err(StoreError::Unavailable)));
+            db.execute(
+                "UPDATE versions SET identity_kind='token' WHERE identity='2'",
+                [],
+            )?;
+        }
+        assert_eq!(store.published_run(&revision)?, run);
+        Ok(())
+    })
+}
+
+#[test]
+fn a_public_capture_belongs_only_to_its_own_pin_and_never_uses_a_files_receipt() -> TestResult {
+    for version in [Some(2), None] {
+        with_scratch(|dir| {
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            let created: UtcTime = "2026-03-22T04:32:32.742Z".parse()?;
+            let captured = created + Duration::from_secs(3600);
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "circularId":732, "version":version, "createdOn":created.timestamp_millis(),
+                "subject":"EP260321a","format":"text/plain","body":"ZTFtest is a candidate."
+            }))?;
+            let local = store
+                .import_circular(created, &bytes, None)?
+                .revision
+                .ok_or("missing upload")?;
+            let fetched = store.import_gcn(select(&["732"]), &mut recorded(captured, &bytes))?;
+            let pin = fetched.run.revision.ok_or("missing capture")?;
+            let read =
+                |id: &str, at, clock| store.events_on(id, at, clock, None, &EventFilter::default());
+            let check_excluded = || -> TestResult {
+                for (id, at, clock) in [
+                    (&local, captured, Public),
+                    (&pin, captured - chrono::TimeDelta::nanoseconds(1), Public),
+                    (&pin, captured, Archive),
+                ] {
+                    assert!(read(id, at, clock)?.assessed.view.cases.reports.is_empty());
+                }
+                Ok(())
+            };
+            check_excluded()?;
+            let public = read(&pin, captured, Public)?;
+            assert_eq!(public.assessed.assessment.decisions[0].at, captured);
+            assert_eq!(
+                serde_json::to_value(&public)?["cases"]["reports"][0]["basis"],
+                "publicCapture"
+            );
+            let db = Connection::open(dir.join("evidence.sqlite3"))?;
+            let operation = &fetched.run.attempts[0].handle;
+            // Creation does not date either of these editions. Only the
+            // public capture makes its damaged metadata relevant.
+            for damage in [
+                "UPDATE versions SET published_at='2026-03-22T04:bad'",
+                "UPDATE versions SET published_at=CAST(substr(published_at,1,13) ||
+                    X'FF' || substr(published_at,15) AS TEXT)",
+            ] {
+                assert_eq!(db.execute(damage, [])?, 1);
+                check_excluded()?;
+                assert!(matches!(
+                    read(&pin, captured, Public),
+                    Err(StoreError::Unavailable)
+                ));
+                db.execute(
+                    "UPDATE versions SET published_at=?",
+                    [created.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)],
+                )?;
+            }
+            assert_eq!(db.execute("UPDATE documents SET external_id='733'", [])?, 1);
+            assert!(
+                read(&pin, created, Public)?
+                    .assessed
+                    .view
+                    .cases
+                    .reports
+                    .is_empty()
+            );
+            assert!(matches!(
+                read(&pin, captured, Public),
+                Err(StoreError::Unavailable)
+            ));
+            db.execute("UPDATE documents SET external_id='732'", [])?;
+            for table in ["report_origins", "receipts"] {
+                let original: (String, String) = db.query_row(
+                    &format!("SELECT received_at,request FROM {table} WHERE operation=?"),
+                    [operation],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )?;
+                for (field, changed) in [
+                    ("received_at", "2026-03-22T06:32:32.742000000Z".to_owned()),
+                    (
+                        "request",
+                        serde_json::to_string(&Evidence::Circular("local-file".into()))?,
+                    ),
+                ] {
+                    db.execute(
+                        &format!("UPDATE {table} SET {field}=? WHERE operation=?"),
+                        [&changed, operation],
+                    )?;
+                    assert!(
+                        read(&pin, created, Public)?
+                            .assessed
+                            .view
+                            .cases
+                            .reports
+                            .is_empty()
+                    );
+                    assert!(matches!(
+                        read(&pin, captured, Public),
+                        Err(StoreError::Unavailable)
+                    ));
+                    db.execute(
+                        &format!("UPDATE {table} SET received_at=?,request=? WHERE operation=?"),
+                        [&original.0, &original.1, operation],
+                    )?;
+                }
+            }
+            let replace_attempt = |data: &[u8]| replace_attempts(&db, operation, data);
+            let attempt = &fetched.run.attempts[0];
+            let mut wrong_owner = serde_json::to_value((attempt, None::<Validator>, Mode::Live))?;
+            wrong_owner[0]["handle"] = serde_json::json!(local);
+            assert_eq!(replace_attempt(&serde_json::to_vec(&wrong_owner)?)?, 1);
+            assert!(matches!(
+                read(&pin, captured, Public),
+                Err(StoreError::Unavailable)
+            ));
+            // Old, checksummed attempts without a mode remain operational
+            // evidence but cannot prove a public capture.
+            replace_attempt(&serde_json::to_vec(&(attempt, None::<Validator>))?)?;
+            assert!(
+                read(&pin, captured, Public)?
+                    .assessed
+                    .view
+                    .cases
+                    .reports
+                    .is_empty()
+            );
+            db.execute(
+                "UPDATE gcn_attempts SET sha256='broken' WHERE receipt IS NOT NULL",
+                [],
+            )?;
+            assert!(matches!(
+                read(&pin, captured, Public),
+                Err(StoreError::Unavailable)
+            ));
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_repeated_wrapper_cannot_replace_the_first_public_capture_on_a_damaged_pin() -> TestResult {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let first: UtcTime = "2026-03-22T01:00:00Z".parse()?;
+        let repeated = first + Duration::from_secs(3600);
+        let mut fetch = |at, group| {
+            let bytes = serde_json::json!({"circularId":732, "eventId":group}).to_string();
+            store.import_gcn(select(&["732"]), &mut recorded(at, bytes.as_bytes()))
+        };
+        let original = fetch(first, "one")?;
+        let repeat = fetch(first + Duration::from_secs(1800), "one")?;
+        assert!(matches!(
+            &repeat.run.attempts[0].outcome,
+            Outcome::Published { receipt, repeated: true, .. }
+                if receipt == &original.run.attempts[0].handle
+        ));
+        let again = fetch(repeated, "two")?;
+        let revision = again.run.revision.ok_or("missing second wrapper")?;
+        assert_eq!(store.read(&revision, repeated)?.len(), 2);
+        let read = |at, clock| store.events_on(&revision, at, clock, None, &EventFilter::default());
+        let reports = read(repeated, Public)?.assessed.view.cases.reports;
+        assert_eq!(reports.len(), 1);
+        assert_eq!(reports[0].available_by(), first);
+        let db = Connection::open(dir.join("evidence.sqlite3"))?;
+        // Either clock can sort the damaged capture behind the intact repeat.
+        for table in ["report_origins", "receipts"] {
+            let change = |stamp: &str| {
+                db.execute(
+                    &format!("UPDATE {table} SET received_at=? WHERE operation=?"),
+                    [stamp, &original.run.attempts[0].handle],
+                )
+            };
+            assert_eq!(change("2026-03-22T03:00:00.000000000Z")?, 1);
+            assert!(
+                read(repeated, Archive)?
+                    .assessed
+                    .view
+                    .cases
+                    .reports
+                    .is_empty()
+            );
+            assert!(matches!(
+                read(repeated, Public),
+                Err(StoreError::Unavailable)
+            ));
+            change("2026-03-22T01:00:00.000000000Z")?;
+        }
+        let change_index = |receipt: Option<&str>| {
+            db.execute(
+                "UPDATE gcn_attempts SET receipt=? WHERE run=?",
+                rusqlite::params![receipt, original.run.id],
+            )
+        };
+        assert_eq!(change_index(None)?, 1);
+        assert!(matches!(
+            read(repeated, Public),
+            Err(StoreError::Unavailable)
+        ));
+        let owner = &original.run.attempts[0].handle;
+        assert_eq!(change_index(Some(owner))?, 1);
+        let overwrite_owner = |run: &str| {
+            db.execute(
+                "UPDATE gcn_attempts SET (data,sha256)=(
+                    SELECT data,sha256 FROM gcn_attempts WHERE run=?2
+                 ) WHERE run=?1",
+                [&original.run.id, run],
+            )
+        };
+        let check_damage = || {
+            assert!(matches!(
+                read(first - chrono::TimeDelta::nanoseconds(1), Public),
+                Ok(view) if view.assessed.view.cases.reports.is_empty()
+            ));
+            for at in [first, repeated] {
+                assert!(matches!(read(at, Public), Err(StoreError::Unavailable)));
+            }
+        };
+        // The two rows now carry the same repeat handle. That is impossible
+        // even in legacy stores that allowed reuse of unverified receipts.
+        assert_eq!(overwrite_owner(&repeat.run.id)?, 1);
+        check_damage();
+        let attempt = &repeat.run.attempts[0];
+        let legacy = serde_json::to_vec(&(attempt, None::<Validator>))?;
+        assert_eq!(replace_attempts(&db, owner, &legacy)?, 2);
+        check_damage();
+        assert_eq!(
+            db.execute("DELETE FROM gcn_attempts WHERE run=?", [&repeat.run.id])?,
+            1
+        );
+        assert!(read(first, Public)?.assessed.view.cases.reports.is_empty());
+        // A single modern live repeat requires an authenticated original.
+        let live = serde_json::to_vec(&(attempt, None::<Validator>, Mode::Live))?;
+        assert_eq!(replace_attempts(&db, owner, &live)?, 1);
+        check_damage();
+        // Its checked outcome still names the receipt after losing the index.
+        change_index(None)?;
+        check_damage();
+        change_index(Some(owner))?;
+        assert_eq!(overwrite_owner(&again.run.id)?, 1);
+        check_damage();
+        Ok(())
+    })
+}
+
 #[test]
 fn a_repeated_fetch_after_restart_does_not_change_membership() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
         let mut source = script(at, |_| document("732", "1"));
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let first = store.import_gcn(select(&["732"]), &mut source)?;
         let pin = store.latest()?.ok_or("missing first revision")?;
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let again = store.import_gcn(select(&["732"]), &mut source)?;
         assert_ne!(again.run.attempts[0].handle, first.run.attempts[0].handle);
         assert!(matches!(
@@ -98,20 +559,116 @@ fn a_repeated_fetch_after_restart_does_not_change_membership() -> TestResult {
         ));
         assert_eq!(store.latest()?.as_deref(), Some(pin.as_str()));
         assert_eq!(store.read(&pin, at)?.len(), 1);
+        assert!(
+            store
+                .events_on(&pin, at, Public, None, &EventFilter::default())?
+                .assessed
+                .view
+                .cases
+                .reports
+                .is_empty()
+        );
         let completed = store.import_gcn(
             Action::Resume,
             &mut script(at, |_| panic!("restarted finished work")),
         )?;
         assert_eq!(completed.run.id, again.run.id);
+        Connection::open(dir.join("evidence.sqlite3"))?.execute(
+            "UPDATE gcn_runs SET data=CAST(json_set(CAST(data AS TEXT),'$.mode','live') AS BLOB)",
+            [],
+        )?;
+        assert!(
+            store
+                .events_on(&pin, at, Public, None, &EventFilter::default())?
+                .assessed
+                .view
+                .cases
+                .reports
+                .is_empty()
+        );
+        drop(store);
+        // A pre-isolation workspace used the ordinary profile even for a
+        // scripted GCN journal. The checked checkpoint still identifies it.
+        Connection::open(dir.join("evidence.sqlite3"))?
+            .execute("UPDATE profile SET mode='strict-received'", [])?;
+        assert!(matches!(
+            SqliteStore::open(dir, Circulars),
+            Err(StoreError::DifferentProfile)
+        ));
         Ok(())
     })
+}
+
+#[test]
+fn a_later_capture_can_first_verify_an_edit_after_an_early_reply() -> TestResult {
+    for version in [Some(1), None] {
+        with_scratch(|dir| {
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            let early: UtcTime = "2026-03-22T13:00:00Z".parse()?;
+            let edited = early + Duration::from_secs(1);
+            let bytes = serde_json::to_vec(&serde_json::json!({
+                "circularId":732, "version":version, "createdOn":early.timestamp_millis(), "editedOn":edited.timestamp_millis()
+            }))?;
+            let mut fetch = |t| store.import_gcn(select(&["732"]), &mut recorded(t, &bytes));
+            let first = fetch(early)?.run.revision.ok_or("missing first pin")?;
+            let second = fetch(early + Duration::from_secs(3600))?
+                .run
+                .revision
+                .ok_or("missing second pin")?;
+            let third = fetch(early + Duration::from_secs(7200))?
+                .run
+                .revision
+                .ok_or("missing third pin")?;
+            assert_eq!(second, third);
+            let tick = chrono::TimeDelta::nanoseconds(1);
+            for (pin, at, count) in [
+                (&first, edited, 0),
+                (&second, edited - tick, 0),
+                (&second, edited, 1),
+                (&second, edited + tick, 1),
+            ] {
+                let view = store.events_on(pin, at, Public, None, &EventFilter::default())?;
+                assert_eq!(view.assessed.view.cases.reports.len(), count);
+                if count == 1 {
+                    assert_eq!(
+                        serde_json::to_value(view)?["cases"]["reports"][0]["basis"],
+                        "editedOn"
+                    );
+                }
+            }
+            if version.is_none() {
+                let future = early + Duration::from_secs(10_800);
+                let changed = serde_json::to_vec(&serde_json::json!({
+                    "circularId":732, "editedOn":future.timestamp_millis(), "subject":"EP260321a"
+                }))?;
+                let later = store.import_gcn(select(&["732"]), &mut recorded(future, &changed))?;
+                let revision = later.run.revision.ok_or("missing later edit")?;
+                let read =
+                    || store.events_on(&revision, edited, Public, None, &EventFilter::default());
+                let expected = serde_json::to_value(read()?)?;
+                assert_eq!(expected["cases"]["reports"][0]["basis"], "editedOn");
+                let path = dir.join("blobs").join(
+                    later.run.attempts[0]
+                        .sha256
+                        .as_deref()
+                        .ok_or("missing hash")?,
+                );
+                std::fs::write(&path, "replaced")?;
+                assert_eq!(serde_json::to_value(read()?)?, expected);
+                std::fs::remove_file(path)?;
+                assert_eq!(serde_json::to_value(read()?)?, expected);
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
 }
 
 #[test]
 fn mismatches_never_enter_a_pin_and_only_published_versions_close_a_gap() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let bad = store.import_gcn(select(&["043"]), &mut script(at, |_| document("43", "2")))?;
         assert!(matches!(
             bad.run.attempts[0].outcome,
@@ -128,7 +685,7 @@ fn mismatches_never_enter_a_pin_and_only_published_versions_close_a_gap() -> Tes
         let pin = store.latest()?.ok_or("missing v2")?;
         assert_eq!(store.read(&pin, at)?.len(), 1);
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let saved = store.gcn_progress()?.ok_or("missing checkpoint")?;
         assert_eq!(saved.pending[0].version(), Some("1"));
         let later = at + Duration::from_secs(60);
@@ -150,7 +707,7 @@ fn mismatches_never_enter_a_pin_and_only_published_versions_close_a_gap() -> Tes
 fn historic_retries_stay_on_the_requested_version_and_a_file_can_fill_it() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let mut source = script(at, |q| match q.request {
             Request::Circular(r) if r.version().is_none() => document("51", "3"),
             Request::Circular(r) if r.version() == Some("1") => failed(Failure::Timeout),
@@ -178,7 +735,7 @@ fn historic_retries_stay_on_the_requested_version_and_a_file_can_fill_it() -> Te
 fn huge_revision_ranges_and_permanent_failures_cannot_exclude_other_pending_ids() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let mut source = script(at, |q| {
             let Request::Circular(r) = q.request else {
                 panic!("unexpected archive")
@@ -233,7 +790,7 @@ fn respond(request: &Request, ids: &[&str]) -> Reply {
 fn discovery_requires_stable_overlap_and_rotates_edits_outside_the_window() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         store.import_gcn(
             select(&["991", "992"]),
             &mut script(at, |q| respond(q.request, &HEAD)),
@@ -245,7 +802,7 @@ fn discovery_requires_stable_overlap_and_rotates_edits_outside_the_window() -> T
         assert_eq!(initial.pending_count, 1);
         assert!(initial.last_complete.is_none());
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let stable = store.import_gcn(
             Action::Resume,
             &mut script(at, |q| match q.request {
@@ -306,7 +863,7 @@ fn malformed_index_and_non_retryable_responses_stop_without_disclosing_content()
     ] {
         with_scratch(|dir| {
             let at = "2026-03-22T01:00:00Z".parse()?;
-            let mut store = SqliteStore::open(dir, Circulars)?;
+            let mut store = SqliteStore::open_synthetic(dir)?;
             let view = store.import_gcn(
                 Action::Discover,
                 &mut script(at, |_| match reason {
@@ -321,7 +878,7 @@ fn malformed_index_and_non_retryable_responses_stop_without_disclosing_content()
             assert!(!serde_json::to_string(&view)?.contains("secret-token"));
             assert_eq!(store.latest()?, None);
             drop(store);
-            let mut store = SqliteStore::open(dir, Circulars)?;
+            let mut store = SqliteStore::open_synthetic(dir)?;
             let stopped = store.import_gcn(
                 Action::Resume,
                 &mut script(at, |_| panic!("retried a stopped page")),
@@ -342,7 +899,7 @@ fn malformed_index_and_non_retryable_responses_stop_without_disclosing_content()
 fn missing_file_after_gap_fill_cannot_advance_success() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let first = store.import_gcn(select(&["72"]), &mut script(at, |_| document("72", "2")))?;
         let capture = store.import_circular(at, br#"{"circularId":"72","version":"1"}"#, None)?;
         let sha: String = Connection::open(dir.join("evidence.sqlite3"))?.query_row(
@@ -366,7 +923,7 @@ fn missing_file_after_gap_fill_cannot_advance_success() -> TestResult {
 fn corrupt_growth_of_an_old_blob_cannot_block_repair_or_consume_the_capture_budget() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let mut filler = br#"{"circularId":80}"#.to_vec();
         filler.resize(MAX_DATA_BYTES, b' ');
         for i in 0..6 {
@@ -394,7 +951,7 @@ fn corrupt_growth_of_an_old_blob_cannot_block_repair_or_consume_the_capture_budg
             store.import_gcn(select(&["65"]), &mut script(at, |_| document("65", "1")))?;
         assert_ne!(blocked.run.progress, Progress::Complete);
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let repaired =
             store.import_gcn(select(&["64"]), &mut script(at, |_| document("64", "1")))?;
         assert_eq!(repaired.run.revision.as_ref(), Some(&pin));
@@ -410,7 +967,7 @@ fn corrupt_growth_of_an_old_blob_cannot_block_repair_or_consume_the_capture_budg
         let receipt = &waiting.run.attempts[0].handle;
         assert_eq!(store.status(receipt)?, Status::Pending);
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let startup = store.resume();
         assert_eq!(store.status(receipt)?, Status::Pending);
         assert_eq!(startup, Err(StoreError::Unavailable));
@@ -436,7 +993,7 @@ fn corrupt_growth_of_an_old_blob_cannot_block_repair_or_consume_the_capture_budg
 fn losing_an_extracted_correction_keeps_its_edition_and_predecessors_reachable() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let first = store.import_gcn(select(&["41"]), &mut script(at, |_| document("41", "1")))?;
         let blobs = dir.join("blobs");
         std::fs::remove_file(
@@ -451,7 +1008,7 @@ fn losing_an_extracted_correction_keeps_its_edition_and_predecessors_reachable()
         let repaired =
             store.import_gcn(select(&["41"]), &mut script(later, |_| document("41", "1")))?;
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let last = later + Duration::from_secs(60);
         let old = store.import_gcn(
             select(&["51"]),
@@ -496,7 +1053,7 @@ fn losing_an_extracted_correction_keeps_its_edition_and_predecessors_reachable()
 fn a_budget_rejection_keeps_the_extracted_edition_as_a_hint_only() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let mut filler = br#"{"circularId":80}"#.to_vec();
         filler.resize(MAX_DATA_BYTES, b' ');
         let delivery = Delivery {
@@ -526,7 +1083,7 @@ fn a_budget_rejection_keeps_the_extracted_edition_as_a_hint_only() -> TestResult
         ));
         drop(store);
 
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let later = at + Duration::from_secs(60);
         let old = store.import_gcn(select(&["51"]), &mut script(later, |_| document("51", "1")))?;
         assert_eq!(old.run.progress, Progress::Partial);
@@ -562,7 +1119,7 @@ fn a_budget_rejection_keeps_the_extracted_edition_as_a_hint_only() -> TestResult
 fn latest_recheck_reopens_a_lost_historical_edition_for_explicit_repair() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let initial = store.import_gcn(
             select(&["69"]),
             &mut script(at, |q| match q.request {
@@ -581,7 +1138,7 @@ fn latest_recheck_reopens_a_lost_historical_edition_for_explicit_repair() -> Tes
         assert_eq!(pending.gap_count, 1);
         assert_ne!(pending.run.progress, Progress::Complete);
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let done = store.import_gcn(
             Action::Resume,
             &mut script(at, |q| {
@@ -601,7 +1158,7 @@ fn latest_recheck_reopens_a_lost_historical_edition_for_explicit_repair() -> Tes
 fn archive_confirmation_requires_gaps_from_new_file_versions_outside_rotation() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         store.import_gcn(
             Action::Discover,
             &mut script(at, |q| respond(q.request, &HEAD)),
@@ -640,7 +1197,7 @@ fn inaccessible_publication_allows_deliberate_repair_and_keeps_intervening_recei
     for (missing, revised) in [(false, false), (true, false), (true, true)] {
         with_scratch(|dir| {
             let at = "2026-03-22T01:00:00Z".parse()?;
-            let mut store = SqliteStore::open(dir, Circulars)?;
+            let mut store = SqliteStore::open_synthetic(dir)?;
             let first =
                 store.import_gcn(select(&["41"]), &mut script(at, |_| document("41", "1")))?;
             let pin = first.run.revision.ok_or("no original pin")?;
@@ -669,7 +1226,7 @@ fn inaccessible_publication_allows_deliberate_repair_and_keeps_intervening_recei
                 }
             }
             drop(store);
-            let mut store = SqliteStore::open(dir, Circulars)?;
+            let mut store = SqliteStore::open_synthetic(dir)?;
             let last = later + Duration::from_secs(70);
             let wrong =
                 store.import_gcn(select(&["41"]), &mut script(last, |_| document("41", "2")))?;
@@ -730,14 +1287,14 @@ fn inaccessible_publication_allows_deliberate_repair_and_keeps_intervening_recei
 fn rejected_latest_document_needs_fresh_selection_and_allows_its_neighbor() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let halted = store.import_gcn(
             select(&["17", "18"]),
             &mut script(at, |_| data("malformed")),
         )?;
         assert_eq!(halted.run.limit, Some(Limit::FreshAction));
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let resumed = store.import_gcn(
             Action::Resume,
             &mut script(at, |q| {
@@ -756,7 +1313,7 @@ fn rejected_latest_document_needs_fresh_selection_and_allows_its_neighbor() -> T
 fn stopped_historical_fetch_survives_rescheduling_until_explicit_import() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         store.import_gcn(
             select(&["53"]),
             &mut script(at, |q| match q.request {
@@ -765,7 +1322,7 @@ fn stopped_historical_fetch_survives_rescheduling_until_explicit_import() -> Tes
             }),
         )?;
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let old = store.import_gcn(
             Action::Resume,
             &mut script(at, |q| {
@@ -794,7 +1351,7 @@ fn stopped_historical_fetch_survives_rescheduling_until_explicit_import() -> Tes
 fn exhausted_archive_does_not_block_independent_revision_work() -> TestResult {
     with_scratch(|dir| {
         let mut at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         for action in [Action::Discover, Action::Resume, Action::Resume] {
             let page = store.import_gcn(action, &mut script(at, |_| failed(Failure::Timeout)))?;
             at = page.retry_at.ok_or("missing page cooldown")?;
@@ -818,7 +1375,7 @@ fn exhausted_archive_does_not_block_independent_revision_work() -> TestResult {
 fn provider_cooldown_and_retry_limits_survive_restart() -> TestResult {
     with_scratch(|dir| {
         let at: UtcTime = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let until = at + Duration::from_secs(90);
         let deferred = store.import_gcn(
             select(&["11"]),
@@ -829,7 +1386,7 @@ fn provider_cooldown_and_retry_limits_survive_restart() -> TestResult {
         )?;
         assert_eq!(deferred.retry_at, Some(until));
         drop(store);
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let blocked = store.import_gcn(
             Action::Resume,
             &mut script(at, |_| panic!("ignored Retry-After")),
@@ -864,7 +1421,7 @@ fn provider_cooldown_and_retry_limits_survive_restart() -> TestResult {
 fn conditional_fetch_is_scoped_to_the_exact_request_and_verified_bytes() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let first = store.import_gcn(
             select(&["901"]),
             &mut script(at, |q| {
@@ -932,7 +1489,7 @@ fn page_failure_and_a_crash_after_publication_resume_at_the_head() -> TestResult
             path.file_name()
                 .is_some_and(|p| p.to_string_lossy().starts_with("replay-db-"))
         );
-        let mut store = SqliteStore::open(".", Circulars)?;
+        let mut store = SqliteStore::open_synthetic(".")?;
         let mut count = 0;
         store.import_gcn(
             Action::Discover,
@@ -966,7 +1523,7 @@ fn page_failure_and_a_crash_after_publication_resume_at_the_head() -> TestResult
             "{}",
             String::from_utf8_lossy(&child.stderr)
         );
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let saved = store.gcn_progress()?.ok_or("missing interrupted work")?;
         assert_eq!(saved.boundary, Some(Boundary::Interrupted));
         assert_eq!(saved.pending_count, 4);
@@ -998,10 +1555,33 @@ fn page_failure_and_a_crash_after_publication_resume_at_the_head() -> TestResult
 }
 
 #[test]
+fn a_first_gcn_request_cannot_cross_the_workspace_profile() -> TestResult {
+    for mode in [Mode::Live, Mode::Synthetic] {
+        with_scratch(|dir| {
+            let mut store = match mode {
+                Mode::Live => SqliteStore::open_synthetic(dir)?,
+                Mode::Synthetic => SqliteStore::open(dir, Circulars)?,
+            };
+            let mut source = script("2026-03-22T01:00:00Z".parse()?, |_| {
+                panic!("unexpected fetch")
+            });
+            source.mode = mode;
+            assert!(matches!(
+                store.import_gcn(select(&["23"]), &mut source),
+                Err(StoreError::DifferentProfile)
+            ));
+            assert!(store.gcn_progress()?.is_none());
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn invalid_selection_or_damaged_checkpoint_fails_before_transport() -> TestResult {
     with_scratch(|dir| {
         let at = "2026-03-22T01:00:00Z".parse()?;
-        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut store = SqliteStore::open_synthetic(dir)?;
         let mut no_requests = script(at, |_| panic!("out-of-scope request"));
         for action in [select(&[]), select(&["10", "/2"]), select(&["11"; 11])] {
             assert!(matches!(

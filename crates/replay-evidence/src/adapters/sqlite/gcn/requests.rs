@@ -1,4 +1,6 @@
+use super::super::Capture;
 use super::*;
+use crate::core::reports::ReportClock;
 use chrono::TimeDelta;
 use std::time::Duration;
 
@@ -198,7 +200,17 @@ impl SqliteStore<Circulars> {
             Ok(bytes) => self.publish_capture(state, &captured, &bytes)?,
             Err(StoreError::Unavailable) => {
                 self.defer_missing(&captured.handle)?;
-                Outcome::Pending { receipt: None }
+                // A crash can leave this exact operation already published.
+                // Keep its proof even if the bytes must first be restored.
+                let receipt = self
+                    .db
+                    .query_row(
+                        "SELECT operation FROM receipts WHERE operation=?",
+                        [&captured.handle],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                Outcome::Pending { receipt }
             }
             Err(error) => return Err(error),
         };
@@ -220,6 +232,8 @@ impl SqliteStore<Circulars> {
         if matches!(outcome, Outcome::Pending { .. }) && job.version().is_some() {
             state.advance(self, job, false)?;
         }
+        #[cfg(test)]
+        super::super::tests::checkpoint("gcn-before-record");
         state.record(
             &self.db,
             Attempt {
@@ -235,6 +249,47 @@ impl SqliteStore<Circulars> {
             },
             validator,
         )
+    }
+
+    // An earlier upload, unverified receipt, or reply predating its own
+    // edit cannot stand in for the first plausible public capture.
+    fn existing_capture(&self, mode: Mode, captured: &Captured) -> Result<Option<String>> {
+        let mut query = self.db.prepare(
+            "SELECT r.operation,r.request,r.received_at,r.sha256,r.state,d.external_id,
+                    CASE WHEN v.identity_kind='token' THEN v.identity END,
+                    v.edited_at,v.published_at,v.payload_sha256,0
+             FROM receipts r JOIN deliveries l USING(operation)
+             JOIN documents d USING(document) JOIN versions v USING(document,version)
+             WHERE r.state IN ('ready','published') AND d.external_id=? AND r.sha256=? AND r.received_at<=?
+             ORDER BY r.received_at,r.operation",
+        )?;
+        let mut rows = query.query(params![
+            captured.request.number(),
+            captured.hash,
+            timestamp(captured.received_at)?
+        ])?;
+        while let Some(row) = rows.next()? {
+            let prior = Capture::member(row)?;
+            if mode != Mode::Live || prior.operation == captured.handle {
+                return Ok(Some(prior.operation));
+            }
+            let doc = prior.document.as_ref().ok_or(StoreError::Unavailable)?;
+            let at = prior
+                .received_at
+                .parse()
+                .map_err(|_| StoreError::Unavailable)?;
+            let plausible = |t| {
+                ReportClock::Public
+                    .release(doc.token.as_deref(), doc.published_at, doc.edited_at, t)
+                    .is_some()
+            };
+            if (plausible(at) || !plausible(captured.received_at))
+                && public_capture(&self.db, &prior.operation, &prior.hash, at, doc)?
+            {
+                return Ok(Some(prior.operation));
+            }
+        }
+        Ok(None)
     }
 
     fn publish_capture(
@@ -256,23 +311,7 @@ impl SqliteStore<Circulars> {
         {
             self.recover_waiting(state, true)?;
         }
-        // Repeated bytes have a new operational receipt. Reuse earlier
-        // scientific membership only if it was already eligible at this time.
-        let existing: Option<String> = self
-            .db
-            .query_row(
-                "SELECT r.operation FROM receipts r JOIN deliveries l USING(operation)
-             JOIN documents d USING(document) WHERE r.state IN ('ready','published')
-             AND d.external_id=? AND r.sha256=? AND r.received_at<=?
-             ORDER BY r.received_at,r.operation LIMIT 1",
-                params![
-                    job.number(),
-                    captured.hash,
-                    timestamp(captured.received_at)?
-                ],
-                |row| row.get(0),
-            )
-            .optional()?;
+        let existing = self.existing_capture(state.run.mode, captured)?;
         if existing.is_none() {
             self.capture(
                 &captured.handle,

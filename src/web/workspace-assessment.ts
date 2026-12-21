@@ -47,7 +47,14 @@ export function pinInfo(snapshot: Received) {
   const { lookup, lookupReport } = snapshot
   const info = el('div', '', 'pin-info')
   if (!lookup || lookupReport === null) {
-    info.append(el('small', 'Reports only · Open a saved Fink lookup to include detections.'))
+    info.append(
+      el(
+        'small',
+        snapshot.display.query.has('at')
+          ? 'Reports only · No Fink lookup is applied at this cutoff.'
+          : 'Reports only · Open a saved Fink lookup to include detections.',
+      ),
+    )
     return info
   }
   const number = snapshot.cases.reports[lookupReport].number
@@ -153,7 +160,8 @@ function lineage(snapshot: Received, event: Episode) {
       panel.append(el('small', title + ' · ' + pair.events.join(' + ')), citation(snapshot, i))
     }
   }
-  panel.append(link('Check this ID in latest reports', caseRoute(snapshot, event.id, true)))
+  if (!snapshot.display.query.has('at'))
+    panel.append(link('Check this ID in latest reports', caseRoute(snapshot, event.id, true)))
   return panel
 }
 
@@ -292,9 +300,11 @@ export function casesAt(
   root.append(
     el(
       'p',
-      event
-        ? 'Reconstructed from local receipts · Physical identity remains open.'
-        : 'Local receipts · Physical identity remains open.',
+      snapshot.cases.mode !== 'strict-received'
+        ? 'Report evidence only · Physical identity remains open.'
+        : event
+          ? 'Reconstructed from local receipts · Physical identity remains open.'
+          : 'Local receipts · Physical identity remains open.',
     ),
     pinInfo(snapshot),
   )

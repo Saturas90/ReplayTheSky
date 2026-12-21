@@ -2,8 +2,8 @@
 //! No head, transport, write transaction or live variant index participates.
 use super::*;
 use crate::adapters::circulars;
-use crate::app::Repository;
 use crate::core::assessment::{self, Assessment, Scope, Selected};
+use crate::core::{reports::ReportClock, time::Tai};
 use serde::Serialize;
 
 #[derive(Clone, Copy)]
@@ -37,7 +37,7 @@ impl SqliteStore<Circulars> {
         cutoff: UtcTime,
         pin: Option<LookupPin<'_>>,
     ) -> Result<Assessed> {
-        self.assessed_with_scopes(revision, cutoff, pin)
+        self.assessed_with_scopes(revision, cutoff, ReportClock::Received, pin)
             .map(|(assessed, _)| assessed)
     }
 
@@ -47,9 +47,14 @@ impl SqliteStore<Circulars> {
         &self,
         revision: &str,
         cutoff: UtcTime,
+        clock: ReportClock,
         pin: Option<LookupPin<'_>>,
     ) -> Result<(Assessed, Vec<Scope>)> {
+        let bound = Tai::from_utc(cutoff).ok_or(StoreError::InvalidRecord)?;
         let selected = if let Some(pin) = pin {
+            if clock != ReportClock::Received {
+                return Err(StoreError::InvalidRecord);
+            }
             // A pin from another publication can contribute prior work
             // only when its whole report membership belongs to this view.
             if pin.revision!=revision && self.db.prepare(
@@ -66,14 +71,19 @@ impl SqliteStore<Circulars> {
                 Some((pin.handle, cutoff)),
             )?;
             let head = journal.load(pin.handle)?;
-            if head.at()? > cutoff {
+            if Tai::from_utc(head.at()?).is_none_or(|t| t > bound) {
                 return Err(StoreError::UnknownRevision);
             }
             Some((pin, journal, original))
         } else {
             None
         };
-        let (view, mut scopes) = circulars::scoped(&self.read(revision, cutoff)?, cutoff)?;
+        let inputs = if clock == ReportClock::Received {
+            self.received_inputs(revision, cutoff)?
+        } else {
+            self.releases(revision, clock, bound)?
+        };
+        let (view, mut scopes) = circulars::scoped(&inputs, cutoff, clock)?;
         let reports = &view.cases.reports;
         let (assessment, lookup_report, lookup) = if let Some((pin, journal, original)) = selected {
             // The plan authenticates the raw pin in its own publication.

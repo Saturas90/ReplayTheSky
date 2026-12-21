@@ -20,13 +20,14 @@ impl Plan {
         cutoff: UtcTime,
         previous: &BTreeSet<&str>,
     ) -> Result<Evaluation<'a>, InvalidRefresh> {
-        if cutoff < self.scope.report_cutoff {
+        if time::Tai::from_utc(cutoff).is_none() || cutoff < self.scope.report_cutoff {
             return Err(InvalidRefresh::WrongScope);
         }
         let mut due = BTreeMap::<_, Vec<_>>::new();
         let mut synthetic = None;
         for page in pages.iter().filter(|p| p.received_at <= cutoff) {
-            if page.received_at < self.scope.report_cutoff
+            if time::Tai::from_utc(page.received_at).is_none()
+                || page.received_at < self.scope.report_cutoff
                 || synthetic
                     .replace(page.synthetic)
                     .is_some_and(|s| s != page.synthetic)

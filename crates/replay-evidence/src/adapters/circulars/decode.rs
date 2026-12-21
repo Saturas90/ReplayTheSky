@@ -1,7 +1,7 @@
 use super::{LOCAL_FILE, Publication};
 use crate::adapters::json::{check_extra, id, object};
 use crate::app::{MAX_DATA_BYTES, Rejection};
-use crate::core::{Delivery, Request, UtcTime};
+use crate::core::{Delivery, Request, UtcTime, reports::ReportClock};
 use chrono::Datelike;
 
 fn millis(raw: &str, error: Rejection) -> Result<UtcTime, Rejection> {
@@ -20,14 +20,21 @@ fn string(raw: &str, max: usize, error: Rejection) -> Result<String, Rejection> 
     Ok(text)
 }
 
-pub(super) fn decode(delivery: &Delivery<'_>) -> Result<Publication, Rejection> {
+pub(super) fn decode(
+    delivery: &Delivery<'_>,
+    clock: ReportClock,
+) -> Result<Publication, Rejection> {
     let Request::Circular(expected) = &delivery.request else {
         return Err(Rejection::WrongIdentity);
     };
-    document(delivery.bytes, expected)
+    parse(delivery.bytes, expected, clock == ReportClock::Received)
 }
 
 pub(super) fn document(bytes: &[u8], expected: &str) -> Result<Publication, Rejection> {
+    parse(bytes, expected, true)
+}
+
+fn parse(bytes: &[u8], expected: &str, include_wrapper: bool) -> Result<Publication, Rejection> {
     if bytes.len() > MAX_DATA_BYTES {
         return Err(Rejection::TooLarge);
     }
@@ -56,9 +63,12 @@ pub(super) fn document(bytes: &[u8], expected: &str) -> Result<Publication, Reje
                     .transpose()?
             }
             "eventId" => {
-                report.group = present
+                let group = present
                     .map(|s| string(s, 256, Rejection::InvalidEventId))
-                    .transpose()?
+                    .transpose()?;
+                if include_wrapper {
+                    report.group = group;
+                }
             }
             "format" => {
                 report.format = present
@@ -79,9 +89,11 @@ pub(super) fn document(bytes: &[u8], expected: &str) -> Result<Publication, Reje
                 check_extra(value, 1, &mut extra_budget)?;
                 // Locate even a sensitive property by member order. Do not copy
                 // attacker-controlled keys or values into diagnostics.
-                report
-                    .gaps
-                    .push(format!("$ member {}: unrecognized field", index + 1));
+                if include_wrapper {
+                    report
+                        .gaps
+                        .push(format!("$ member {}: unrecognized field", index + 1));
+                }
             }
         }
     }
@@ -101,7 +113,7 @@ pub(super) fn document(bytes: &[u8], expected: &str) -> Result<Publication, Reje
     for (path, missing) in [
         (
             "eventId",
-            report.group.as_deref().is_none_or(|s| s.trim().is_empty()),
+            include_wrapper && report.group.as_deref().is_none_or(|s| s.trim().is_empty()),
         ),
         (
             "subject",

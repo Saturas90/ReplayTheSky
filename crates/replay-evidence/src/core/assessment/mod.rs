@@ -1,4 +1,4 @@
-//! point-1 over an explicitly pinned received prefix. Recreate each change
+//! point-1 over an explicitly pinned evidence prefix. Recreate each change
 //! from the same immutable reports and optional verified refresh. Only the
 //! unambiguous original episode can own a counterpart assertion.
 mod detections;
@@ -37,7 +37,7 @@ pub struct Link {
 pub(crate) struct Trigger {
     pub event: String,
     pub claim: usize,
-    pub at: Option<UtcTime>,
+    pub at: Option<super::time::Tai>,
 }
 
 #[derive(Default)]
@@ -103,7 +103,7 @@ pub struct Assessment {
     pub physical_identity: PhysicalIdentity,
     pub limited: bool,
     pub events: Vec<Event>,
-    /// Keys are report indices in the accompanying received prefix.
+    /// Keys are report indices in the accompanying evidence prefix.
     pub links: BTreeMap<usize, Link>,
     pub withheld_discussions: BTreeSet<usize>,
     pub withdrawals: BTreeMap<usize, Withdrawal>,
@@ -312,7 +312,7 @@ fn sweep(
     let mut documents = Documents::new();
     let mut status = vec![Status::Earlier; reports.len()];
     let mut pairs = BTreeMap::<Key<'_>, Evidence<'_>>::new();
-    let mut instants: BTreeSet<_> = reports.iter().map(|r| r.received_at).collect();
+    let mut instants: BTreeSet<_> = reports.iter().map(Report::available_by).collect();
     let mut due = BTreeMap::<_, Vec<_>>::new();
     for row in rows {
         instants.insert(row.at);
@@ -326,7 +326,7 @@ fn sweep(
     let mut trigger_reports = vec![];
     for at in instants {
         let start = end;
-        while end < reports.len() && reports[end].received_at == at {
+        while end < reports.len() && reports[end].available_by() == at {
             let source = &reports[end];
             let chain = documents.entry(&source.number).or_default();
             for i in chain.leaders() {

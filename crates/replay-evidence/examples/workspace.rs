@@ -210,7 +210,16 @@ fn main() -> io::Result<()> {
         .map(|(_, file, _)| load(&root, file))
         .collect::<io::Result<_>>()
         .map_err(|_| io::Error::other("Check local assets and run npm run build"))?;
-    let mut store = SqliteStore::open(&dir, Circulars).map_err(io::Error::other)?;
+    let synthetic = provider.synthetic_receipts();
+    let open = || {
+        if synthetic {
+            SqliteStore::open_synthetic(&dir)
+        } else {
+            SqliteStore::open(&dir, Circulars)
+        }
+        .map_err(io::Error::other)
+    };
+    let mut store = open()?;
     // A damaged blob may exceed the membership budget before its digest can
     // be checked. Each read still enforces both checks on its own revision.
     match store.resume() {
@@ -231,7 +240,7 @@ fn main() -> io::Result<()> {
         },
         assets,
         writer: Mutex::new(store),
-        store: Mutex::new(SqliteStore::open(dir, Circulars).map_err(io::Error::other)?),
+        store: Mutex::new(open()?),
     };
     println!(
         "ReplayTheSky · Local workspace · {}/",

@@ -45,23 +45,26 @@ fn canonical(token: &str) -> String {
 /// Select by the same exact receipt digest used by the pinned workspace link.
 /// A report's other editions and the rest of the revision never donate seeds.
 pub fn plan(view: &Reconciled, report_sha256: &str) -> crate::app::Result<Plan> {
+    let cutoff = time::Tai::from_utc(view.cases.cutoff).ok_or(StoreError::InvalidRecord)?;
     let analysis = &view.reconciliation;
     let (index, report) = view
         .cases
         .reports
         .iter()
         .enumerate()
-        .find(|(_, report)| report.sha256 == report_sha256)
-        .filter(|(i, report)| {
-            analysis.versions.get(*i) == Some(&Status::Current)
-                && report.received_at <= view.cases.cutoff
+        .find(|(_, report)| {
+            report.receipt().is_some_and(|receipt| {
+                receipt.sha256 == report_sha256
+                    && time::Tai::from_utc(receipt.received_at).is_some_and(|t| t <= cutoff)
+            })
         })
+        .filter(|(i, _)| analysis.versions.get(*i) == Some(&Status::Current))
         .ok_or(StoreError::InvalidOperation)?;
     let mut plan = Plan {
         scope: Scope {
             policy: analysis.search_policy,
             report: index,
-            report_sha256: report.sha256.clone(),
+            report_sha256: report_sha256.into(),
             report_cutoff: view.cases.cutoff,
         },
         seeds: BTreeMap::new(),

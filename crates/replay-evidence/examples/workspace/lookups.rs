@@ -16,6 +16,10 @@ pub enum Provider {
 }
 
 impl Provider {
+    pub fn synthetic_receipts(&self) -> bool {
+        matches!(self, Self::Test(_) | Self::TestGcn)
+    }
+
     pub fn mode(&self) -> Mode {
         match self {
             Self::Live => Mode::Live,

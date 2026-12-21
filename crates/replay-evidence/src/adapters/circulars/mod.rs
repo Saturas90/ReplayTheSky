@@ -20,9 +20,10 @@ use crate::app::{
 };
 use crate::core::{
     Delivery, UtcTime,
-    reports::{Cases, Reading, Report, discrepancies},
+    reports::{Availability, Cases, Reading, Receipt, Report, ReportClock, discrepancies},
 };
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct Circulars;
@@ -51,6 +52,22 @@ struct Publication {
     claims: Vec<Reading>,
 }
 
+impl Publication {
+    // Keep per-delivery layout, mutable group hints and archive enrichment
+    // out of the publication identity, including on retrospective reads.
+    fn payload(&self) -> serde_json::Result<Vec<u8>> {
+        serde_json::to_vec(&(
+            &self.number,
+            &self.version,
+            self.created,
+            self.edited,
+            &self.format,
+            &self.subject,
+            &self.body,
+        ))
+    }
+}
+
 impl Pipeline for Circulars {
     const MAX_RECEIPTS: usize = 4096;
     const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
@@ -58,23 +75,12 @@ impl Pipeline for Circulars {
         extractor: "gcn-text-1",
         rule: "report-only-1",
         parameters: r#"{"namespace":"GCN/Circular","network":false}"#,
-        mode: "strict-received",
+        mode: ReportClock::Received.mode(),
     };
 
     fn extract(&self, delivery: &Delivery<'_>) -> std::result::Result<Extraction, Rejection> {
-        let report = decode::decode(delivery)?;
-        // Canonical source fields only. Layout, mutable group hints and other
-        // per-delivery enrichments never cause a new publication variant.
-        let payload = serde_json::to_vec(&(
-            &report.number,
-            &report.version,
-            report.created,
-            report.edited,
-            &report.format,
-            &report.subject,
-            &report.body,
-        ))
-        .map_err(|_| Rejection::InvalidEvidence)?;
+        let report = decode::decode(delivery, ReportClock::Received)?;
+        let payload = report.payload().map_err(|_| Rejection::InvalidEvidence)?;
         let mut claims = Vec::with_capacity(report.claims.len());
         for reading in report.claims {
             let span = &reading.passage;
@@ -117,12 +123,13 @@ impl Pipeline for Circulars {
 /// Charge even repetitions against the input budget, and each eligible
 /// publication against the bounded serialized view before retaining it.
 pub(crate) fn replay(inputs: &[Input], cutoff: UtcTime) -> Result<Cases> {
-    replay_with(inputs, cutoff, |_, _| Ok(()))
+    replay_with(inputs, cutoff, ReportClock::Received, |_, _| Ok(()))
 }
 
 fn replay_with(
     inputs: &[Input],
     cutoff: UtcTime,
+    clock: ReportClock,
     mut visit: impl FnMut(&Report, Option<&str>) -> Result<()>,
 ) -> Result<Cases> {
     let mut versions = BTreeSet::new();
@@ -131,7 +138,11 @@ fn replay_with(
     let mut output_budget = 8 * 1024 * 1024_usize;
     // A caller can supply a larger pinned membership than this prefix.
     // Rebuild conflicts from eligible payloads using the store's M2 scope.
-    let eligible = inputs.iter().filter(|i| i.received_at <= cutoff);
+    // Non-receipt clocks have already selected and verified the version
+    // prefix before opening any files. Recheck each date against its bytes.
+    let eligible = inputs
+        .iter()
+        .filter(|i| clock != ReportClock::Received || i.received_at <= cutoff);
     let mut variants = BTreeMap::<_, BTreeSet<_>>::new();
     for (index, input) in eligible.clone().enumerate() {
         source_budget = source_budget
@@ -151,14 +162,42 @@ fn replay_with(
         if !versions.insert((&doc.number, &doc.payload_sha256)) {
             continue;
         }
-        let source = decode::decode(&input.delivery()).map_err(|_| StoreError::InvalidRecord)?;
+        let source =
+            decode::decode(&input.delivery(), clock).map_err(|_| StoreError::InvalidRecord)?;
+        let availability = if clock == ReportClock::Received {
+            Availability::Received(Receipt {
+                received_at: input.received_at,
+                sha256: input.sha256.clone(),
+            })
+        } else {
+            if source.number != doc.number
+                || source.version != doc.token
+                || source.created != doc.published_at
+                || source.edited != doc.edited_at
+                || format!("{:x}", Sha256::digest(source.payload()?)) != doc.payload_sha256
+            {
+                return Err(StoreError::Unavailable);
+            }
+            let (available_by, basis) = clock
+                .release(
+                    source.version.as_deref(),
+                    source.created,
+                    source.edited,
+                    input.received_at,
+                )
+                .filter(|(at, _)| *at <= cutoff)
+                .ok_or(StoreError::Unavailable)?;
+            Availability::Release {
+                available_by,
+                basis,
+            }
+        };
         let report = Report {
             number: source.number,
             version: source.version,
             created_on: source.created,
             edited_on: source.edited,
-            received_at: input.received_at,
-            sha256: input.sha256.clone(),
+            availability,
             payload_sha256: doc.payload_sha256.clone(),
             has_alternatives: variants[&identity(doc)].len() > 1,
             subject: source.subject,
@@ -175,7 +214,7 @@ fn replay_with(
         reports.push(report);
     }
     Ok(Cases {
-        mode: Circulars::PROFILE.mode,
+        mode: clock.mode(),
         extractor: Circulars::PROFILE.extractor,
         cutoff,
         trigger_discrepancies: discrepancies(&reports),

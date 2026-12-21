@@ -401,15 +401,24 @@ fn shared_attribution_stays_bounded_for_many_localizations() -> TestResult {
 #[test]
 fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> TestResult {
     use crate::app::gcn;
-    struct Provider(UtcTime);
+    struct Provider {
+        at: UtcTime,
+        offline: bool,
+    }
     impl gcn::Transport for Provider {
         fn now(&self) -> UtcTime {
-            self.0
+            self.at
         }
         fn mode(&self) -> gcn::Mode {
-            gcn::Mode::Synthetic
+            gcn::Mode::Live
         }
         fn fetch(&mut self, _: gcn::Fetch<'_>) -> gcn::Reply {
+            if self.offline {
+                return gcn::Reply::Failed {
+                    reason: gcn::Failure::Pending,
+                    retry_after: None,
+                };
+            }
             assert!(
                 std::env::var_os(CRASH).is_some(),
                 "reissued a captured request"
@@ -425,6 +434,7 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
         }
     }
     let at = "2026-03-22T01:00:00Z".parse()?;
+    let provider = |at| Provider { at, offline: false };
     if std::env::var_os(CRASH).is_some() {
         let root = std::env::current_dir()?;
         assert_eq!(
@@ -438,10 +448,15 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
                 .is_some_and(|p| p.to_string_lossy().starts_with("replay-db-"))
         );
         let mut store = SqliteStore::open(".", Circulars)?;
-        store.import_gcn(gcn::Action::Import(vec!["732".into()]), &mut Provider(at))?;
+        store.import_gcn(gcn::Action::Import(vec!["732".into()]), &mut provider(at))?;
         panic!("child missed the requested checkpoint");
     }
-    for stage in ["gcn-first-file", "before-switch", "gcn-after-published"] {
+    for stage in [
+        "gcn-first-file",
+        "before-switch",
+        "gcn-before-record",
+        "gcn-after-published",
+    ] {
         with_scratch(|dir| {
             let blobs = dir.join("blobs");
             fs::create_dir(&blobs)?;
@@ -466,6 +481,34 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
                 String::from_utf8_lossy(&child.stderr)
             );
             let mut store = SqliteStore::open(dir, Circulars)?;
+            if stage == "gcn-before-record" {
+                let revision = store.latest()?.ok_or("lost publication")?;
+                let read = |s: &SqliteStore<Circulars>| {
+                    s.events_on(
+                        &revision,
+                        at,
+                        crate::core::reports::ReportClock::Public,
+                        None,
+                        &Default::default(),
+                    )
+                };
+                let initial = read(&store)?;
+                assert_eq!(initial.assessed.view.cases.reports.len(), 1);
+                let bytes = br#"{"circularId":732,"version":1}"#;
+                let path = dir.join("blobs").join(digest(bytes));
+                fs::remove_file(&path)?;
+                store.import_gcn(gcn::Action::Resume, &mut Provider { at, offline: true })?;
+                drop(store);
+                let reopened = SqliteStore::open(dir, Circulars)?;
+                assert!(matches!(read(&reopened), Err(StoreError::Unavailable)));
+                fs::write(path, bytes)?;
+                assert_eq!(
+                    serde_json::to_value(read(&reopened)?)?,
+                    serde_json::to_value(initial)?
+                );
+                assert_eq!(reopened.published_run(&pin)?, expected);
+                return Ok(());
+            }
             if stage == "gcn-after-published" {
                 let interrupted = store.gcn_progress()?.ok_or("lost attempt")?;
                 assert_eq!(interrupted.pending_count, 0);
@@ -475,7 +518,7 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
                     .as_ref()
                     .ok_or("missing hash")?;
                 fs::remove_file(dir.join("blobs").join(hash))?;
-                let resumed = store.import_gcn(gcn::Action::Resume, &mut Provider(at))?;
+                let resumed = store.import_gcn(gcn::Action::Resume, &mut provider(at))?;
                 assert_ne!(resumed.run.progress, gcn::Progress::Complete);
                 assert!(resumed.last_success_at.is_none());
                 assert!(resumed.pending_count > 0);
@@ -497,7 +540,7 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
             for _ in 0..2 {
                 let view = store.import_gcn(
                     gcn::Action::Resume,
-                    &mut Provider(at + std::time::Duration::from_secs(30)),
+                    &mut provider(at + std::time::Duration::from_secs(30)),
                 )?;
                 let new_pin = store.latest()?.ok_or("unpublished capture")?;
                 assert_eq!(view.run.progress, gcn::Progress::Complete);
@@ -537,7 +580,7 @@ fn report_visit_upgrade_preserves_prior_publications_without_guessing_a_visit() 
             let mut old = legacy_reports(dir)?;
             let at: UtcTime = "2026-03-22T01:00:00Z".parse()?;
             let later = at + std::time::Duration::from_nanos(1);
-            let source = br#"{"circularId":1,"format":"text/plain","subject":"EP260321a","body":"ZTFtest is a candidate."}"#;
+            let source = br#"{"circularId":1,"version":1,"createdOn":1774141200000,"format":"text/plain","subject":"EP260321a","body":"ZTFtest is a candidate."}"#;
             let earlier_pin = old
                 .import_circular(later, source, None)?
                 .revision
@@ -585,6 +628,18 @@ fn report_visit_upgrade_preserves_prior_publications_without_guessing_a_visit() 
                 read(at)?
             };
             assert!(before.event_index.rows.is_empty());
+            use crate::core::reports::ReportClock::{Archive, Public};
+            for clock in [Archive, Public] {
+                let result = store.events_on(&earlier_pin, at, clock, None, &Default::default());
+                if matches!(membership, Intact) {
+                    assert_eq!(
+                        result?.event_index.rows.len(),
+                        usize::from(clock == Archive)
+                    );
+                } else {
+                    assert!(matches!(result, Err(StoreError::Unavailable)));
+                }
+            }
             if matches!(membership, Intact) {
                 assert_eq!(read(later)?.assessed.assessment.events[0].opened_at, later);
             } else {

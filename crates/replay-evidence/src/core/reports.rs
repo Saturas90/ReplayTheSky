@@ -1,6 +1,6 @@
 //! Reported statements. No document, event or object is merged on the
 //! strength of a name, group hint, quotation or angular proximity.
-use super::UtcTime;
+use super::{UtcTime, time::Tai};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -61,19 +61,113 @@ pub struct Reading {
 
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Receipt {
+    pub received_at: UtcTime,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Basis {
+    CreatedOn,
+    EditedOn,
+    PublicCapture,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+pub enum Availability {
+    Received(Receipt),
+    Release { available_by: UtcTime, basis: Basis },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportClock {
+    Received,
+    Public,
+    Archive,
+}
+
+impl ReportClock {
+    pub(crate) const fn mode(self) -> &'static str {
+        match self {
+            Self::Received => "strict-received",
+            Self::Public => "strict-public",
+            Self::Archive => "reconstruction",
+        }
+    }
+
+    /// Only these dates belong to the edition independently of its receipt.
+    pub(crate) fn edition_date<T>(
+        version: Option<&str>,
+        created: Option<T>,
+        edited: Option<T>,
+    ) -> Option<(T, Basis)> {
+        match (version, edited, created) {
+            (_, Some(at), _) => Some((at, Basis::EditedOn)),
+            (Some("1"), None, Some(at)) => Some((at, Basis::CreatedOn)),
+            _ => None,
+        }
+    }
+
+    /// Candidate boundary. The public clock also requires an independently
+    /// authenticated GCN capture before the edition can enter a view.
+    pub(crate) fn release(
+        self,
+        version: Option<&str>,
+        created: Option<UtcTime>,
+        edited: Option<UtcTime>,
+        captured: UtcTime,
+    ) -> Option<(UtcTime, Basis)> {
+        if self == Self::Received {
+            return None;
+        }
+        let (at, basis) = Self::edition_date(version, created, edited)
+            .or_else(|| (self == Self::Public).then_some((captured, Basis::PublicCapture)))?;
+        let instant = Tai::from_utc(at)?;
+        // A contradictory response predating its stated publication cannot
+        // establish an early public release or expose a future edit time.
+        if self == Self::Public
+            && (Tai::from_utc(captured)? < instant
+                || edited.or(created).is_some_and(|date| date > captured))
+        {
+            return None;
+        }
+        Some((at, basis))
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Report {
     pub number: String,
     pub version: Option<String>,
     pub created_on: Option<UtcTime>,
     pub edited_on: Option<UtcTime>,
-    pub received_at: UtcTime,
-    pub sha256: String,
+    #[serde(flatten)]
+    pub availability: Availability,
     pub payload_sha256: String,
     pub has_alternatives: bool,
     pub subject: Option<String>,
     pub group_hint: Option<String>,
     pub gaps: Vec<String>,
     pub claims: Vec<Reading>,
+}
+
+impl Report {
+    pub fn receipt(&self) -> Option<&Receipt> {
+        match &self.availability {
+            Availability::Received(receipt) => Some(receipt),
+            Availability::Release { .. } => None,
+        }
+    }
+
+    pub fn available_by(&self) -> UtcTime {
+        match &self.availability {
+            Availability::Received(receipt) => receipt.received_at,
+            Availability::Release { available_by, .. } => *available_by,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Serialize)]

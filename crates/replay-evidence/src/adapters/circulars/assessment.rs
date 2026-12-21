@@ -10,7 +10,8 @@ use crate::core::{
     UtcTime,
     assessment::{Link, Scope, Trigger, Withdrawal},
     reconciliation::Pairing,
-    reports::{Detail, Reading, Report, Span},
+    reports::{Detail, Reading, Report, ReportClock, Span},
+    time::Tai,
 };
 use chrono::{NaiveDate, NaiveTime};
 
@@ -57,7 +58,7 @@ fn withdrawal(report: &Report, body: &str, event: &str) -> Option<Withdrawal> {
     })
 }
 
-fn trigger_time(reading: &Reading) -> Option<UtcTime> {
+fn trigger_time(reading: &Reading) -> Option<Tai> {
     let Detail::Trigger {
         time,
         scale: Some("UTC"),
@@ -68,7 +69,7 @@ fn trigger_time(reading: &Reading) -> Option<UtcTime> {
     };
     let day = NaiveDate::from_ymd_opt(date.year?, date.month, date.day)?;
     let clock = NaiveTime::parse_from_str(time, "%H:%M:%S").ok()?;
-    Some(day.and_time(clock).and_utc())
+    Tai::from_utc(day.and_time(clock).and_utc())
 }
 
 fn link(report: &Report, body: &str, joined: Option<&Pairing>) -> Option<Link> {
@@ -161,9 +162,13 @@ fn scope(report: &Report, body: Option<&str>, joined: Option<&Pairing>) -> Scope
     result
 }
 
-pub(crate) fn scoped(inputs: &[Input], cutoff: UtcTime) -> Result<(Reconciled, Vec<Scope>)> {
+pub(crate) fn scoped(
+    inputs: &[Input],
+    cutoff: UtcTime,
+    clock: ReportClock,
+) -> Result<(Reconciled, Vec<Scope>)> {
     let mut scopes = vec![];
-    let view = reconcile_with(inputs, cutoff, |report, body, joined| {
+    let view = reconcile_with(inputs, cutoff, clock, |report, body, joined| {
         scopes.push(scope(report, body, joined));
         Ok(())
     })?;

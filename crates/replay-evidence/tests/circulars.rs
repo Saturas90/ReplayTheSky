@@ -455,6 +455,17 @@ fn restart_replays_only_the_received_prefix_and_keeps_mismatched_clocks_separate
             2
         );
         assert_eq!(store.published_run(&rev)?, json!(full));
+        let expired = "2027-06-28T00:00:00Z".parse()?;
+        assert!(store.cases(&rev, expired).is_err());
+        assert!(store.reconciled_cases(&rev, expired).is_err());
+        assert_eq!(store.read(&rev, expired)?.len(), future.len());
+        let earlier = store
+            .import_circular("1971-12-31T23:59:59Z".parse()?, first, None)?
+            .revision
+            .ok_or("lost raw receipt")?;
+        assert!(store.cases(&earlier, later).is_err());
+        assert_eq!(store.read(&earlier, later)?.len(), future.len() + 1);
+        assert_eq!(store.published_run(&rev)?, json!(full));
         assert!(matches!(
             store.cases("missing", at()),
             Err(replay_evidence::app::StoreError::UnknownRevision)

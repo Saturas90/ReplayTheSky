@@ -1,9 +1,20 @@
 import './workspace.css'
 import './workspace-assessment.css'
-import { el, link, utc, fold, coordinates, decimal, request, routeTo, options } from './workspace-dom'
+import {
+  el,
+  link,
+  utc,
+  fold,
+  coordinates,
+  decimal,
+  request,
+  reportId,
+  routeTo,
+  options,
+} from './workspace-dom'
 import { lookup, lookupKey, readLookup, type Saved, type Target } from './workspace-fink'
 import { gcnPanel, type Gcn, type GcnCommand } from './workspace-gcn'
-import { clock, readDisplay, type Display } from './workspace-filter'
+import { clock, readDisplay, reportMode, timeScope, type Display } from './workspace-filter'
 import type { EventResults } from './workspace-events'
 import {
   casesAt,
@@ -52,10 +63,12 @@ type Circular = {
   number: string
   version: string | null
   subject: string | null
-  receivedAt: string
+  receivedAt?: string
+  availableBy?: string
+  basis?: 'createdOn' | 'editedOn' | 'publicCapture'
   createdOn: string | null
   editedOn: string | null
-  sha256: string
+  sha256?: string
   payloadSha256: string
   groupHint: string | null
   claims: Reading[]
@@ -63,7 +76,7 @@ type Circular = {
 }
 
 type Cases = {
-  mode: string
+  mode: 'strict-received' | 'strict-public' | 'reconstruction'
   cutoff: string
   extractor: string
   reports: Circular[]
@@ -106,6 +119,8 @@ export type Received = EventResults & {
   display: Display
   revision: string
   finkMode: Target['mode']
+  timeVersion: string
+  synthetic: boolean
   assessment: Assessment
   lookup: Saved['data'] | null
   lookupReport: number | null
@@ -220,12 +235,12 @@ function reading(
       ? 'Deferred · ' + work.deferred
       : hasLookup
         ? 'See the saved Fink lookup'
-        : (active ? 'Pending' : 'Pending at receipt') + ' · No request sent'
+        : (active ? 'Pending' : 'Previously pending') + ' · No request sent'
     section.append(
       el('small', (active ? 'Cone search' : 'Past cone search (inactive)') + ' · ' + state, 'search'),
       el(
         'small',
-        ['Derived retrospectively from local receipts', work.event, analysis.searchPolicy, utc(work.at)]
+        ['Derived retrospectively', work.event, analysis.searchPolicy, utc(work.at)]
           .filter(Boolean)
           .join(' · '),
       ),
@@ -244,27 +259,38 @@ function reading(
   return section
 }
 
-function provenance(report: Circular, cases: Cases) {
+function availability(report: Circular, mode: Cases['mode']) {
+  if (report.receivedAt) return 'Received ' + utc(report.receivedAt)
+  if (!report.basis || !report.availableBy) throw Error()
+  const basis =
+    mode === 'reconstruction'
+      ? { createdOn: 'Inferred from creation', editedOn: 'Inferred from edit', publicCapture: '' }
+      : { createdOn: 'Original release', editedOn: 'Edit', publicCapture: 'Public capture' }
+  return basis[report.basis] + ' · ' + utc(report.availableBy)
+}
+
+function provenance(report: Circular, cases: Cases, historical: boolean) {
   const aside = el('aside')
   const info = el('dl')
   for (const [label, value] of [
-    ['Received locally', utc(report.receivedAt)],
-    ['Published', utc(report.createdOn)],
+    ['Availability', availability(report, cases.mode)],
+    ['Original creation', utc(report.createdOn)],
     ['Edited', utc(report.editedOn)],
     ['Version', report.version ?? 'Unknown'],
-    ['Archive group hint', report.groupHint?.trim() ? report.groupHint : 'Unknown'],
     ['Extractor', cases.extractor],
   ])
     info.append(el('dt', label), el('dd', value))
   const ids = el('dl')
-  ids.append(
-    el('dt', 'File SHA-256'),
-    el('dd', report.sha256),
-    el('dt', 'Publication SHA-256'),
-    el('dd', report.payloadSha256),
-  )
+  if (report.sha256) {
+    info.append(
+      el('dt', 'Archive group hint'),
+      el('dd', report.groupHint?.trim() ? report.groupHint : 'Unknown'),
+    )
+    ids.append(el('dt', 'File SHA-256'), el('dd', report.sha256))
+  }
+  ids.append(el('dt', 'Publication SHA-256'), el('dd', report.payloadSha256))
   aside.append(el('h2', 'Source record'), info)
-  if (decimal.test(report.number)) {
+  if (!historical && decimal.test(report.number)) {
     const archive = link(
       'GCN Circular ' + report.number,
       'https://gcn.nasa.gov/circulars/' + report.number,
@@ -274,7 +300,7 @@ function provenance(report: Circular, cases: Cases) {
     archive.rel = 'noopener noreferrer'
     aside.append(archive, el('small', 'External archive · May include later edits'))
   }
-  aside.append(fold('File and publication digests', ids))
+  aside.append(fold(report.sha256 ? 'File and publication digests' : 'Publication digest', ids))
   if (report.gaps.length)
     aside.append(fold('Extraction gaps (' + report.gaps.length + ')', list(report.gaps)))
   return aside
@@ -297,7 +323,7 @@ function versionLinks(snapshot: Received, selected: number) {
     const status = versions[i]
     const token =
       status === 'conflict' || status === 'unordered' || !report.version
-        ? ' · ' + report.sha256.slice(0, 8)
+        ? ' · ' + reportId(report).slice(0, 8)
         : ''
     const item = link(version(report) + ' · ' + edition[status] + token, routeTo(snapshot, i))
     if (i === selected) item.setAttribute('aria-current', 'page')
@@ -385,7 +411,12 @@ function evidence(snapshot: Received, index: number, anchor?: string, saved?: Sa
     const pin = pinInfo(snapshot)
     remember(pin)
     view.append(pin)
-  } else if (!snapshot.display.query.has('at') && status === 'current' && (cones.length || named.size)) {
+  } else if (
+    report.sha256 &&
+    !snapshot.display.query.has('at') &&
+    status === 'current' &&
+    (cones.length || named.size)
+  ) {
     const target = { revision: snapshot.revision, report: report.sha256, mode: snapshot.finkMode }
     view.append(
       lookup(
@@ -413,7 +444,7 @@ function evidence(snapshot: Received, index: number, anchor?: string, saved?: Sa
     claims.append(el('p', 'No supported claims were extracted.', 'warning'))
     if (report.gaps.length) claims.append(list(report.gaps))
   }
-  columns.append(claims, provenance(report, cases))
+  columns.append(claims, provenance(report, cases, snapshot.display.query.has('at')))
   view.append(columns)
 }
 
@@ -542,7 +573,7 @@ function comparisons(snapshot: Received) {
     const log = fold(title)
     function showHistory() {
       log.append(
-        el('small', 'Reconstructed at local receipt times · ' + rule),
+        el('small', 'Reconstructed on the selected clock · ' + rule),
         inspect(
           'Comparison change',
           history.slice().reverse(),
@@ -643,6 +674,40 @@ type CaseLink = {
   point?: string
 }
 
+// Keep nanoseconds and leap seconds. Trimming the zone suffix and trailing
+// fractional zeros gives canonical UTC strings in chronological order.
+function exact(stamp: string) {
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(stamp)) throw Error()
+  return stamp.replace(/(\.\d*?)0+Z$/, '$1Z').replace(/\.?Z$/, '')
+}
+
+function checkReports(cases: Cases, at: string | null) {
+  const cutoff = exact(cases.cutoff)
+  if (at && exact(at) !== cutoff) throw Error()
+  for (const r of cases.reports) {
+    if (!decimal.test(r.number) || !/^[a-f0-9]{64}$/.test(r.payloadSha256)) throw Error()
+    if (cases.mode === 'strict-received') {
+      if (!r.receivedAt || exact(r.receivedAt) > cutoff || !r.sha256 || !/^[a-f0-9]{64}$/.test(r.sha256))
+        throw Error()
+      continue
+    }
+    if (!r.availableBy || exact(r.availableBy) > cutoff || r.sha256 || r.receivedAt || r.groupHint)
+      throw Error()
+    if (r.createdOn && exact(r.createdOn) > exact(r.availableBy)) throw Error()
+    if (
+      r.basis === 'publicCapture' &&
+      cases.mode === 'strict-public' &&
+      !r.editedOn &&
+      (!r.createdOn || r.version !== '1')
+    )
+      continue
+    if (r.basis === 'editedOn' && r.availableBy === r.editedOn) continue
+    if (r.basis === 'createdOn' && r.version === '1' && !r.editedOn && r.availableBy === r.createdOn)
+      continue
+    throw Error()
+  }
+}
+
 function render(
   snapshot: Snapshot,
   selected: string,
@@ -657,17 +722,12 @@ function render(
     document.querySelector('#choose')!.addEventListener('click', () => open.click())
     return
   }
-  if (
-    cases.mode !== 'strict-received' ||
-    !cases.reports.every((r) => decimal.test(r.number) && /^[a-f0-9]{64}$/.test(r.sha256))
-  )
-    throw Error()
   const route = caseRoute(snapshot)
   const { reconciliation: analysis, currentTriggerDiscrepancies } = snapshot
-  const index = cases.reports.findIndex((r) => r.sha256 === selected)
+  const index = cases.reports.findIndex((r) => reportId(r) === selected)
   const report = cases.reports[index]
   events.href = route
-  active = report?.sha256 ?? ''
+  active = report ? reportId(report) : ''
   if (selected && !report) {
     history.replaceState(null, '', route)
     error.textContent = 'Report unavailable in this revision.'
@@ -712,6 +772,17 @@ function render(
     snapshot.display.latest ? link('Pin view', route) : link('Latest events', '/'),
   )
   view.append(bar)
+  if (snapshot.synthetic)
+    view.append(el('small', 'Synthetic test workspace · Isolated from live evidence'))
+  if (cases.mode !== 'strict-received') {
+    const text =
+      cases.mode === 'strict-public'
+        ? 'Verified GCN releases and public captures only. Local files and undated releases without a capture are excluded.'
+        : 'Archive reconstruction · Dates inferred from report metadata. Present-day selection bias and gaps apply to all conclusions. Undated editions are excluded. No lead scoring.'
+    const limits = el('p', text + ' ', 'warning')
+    limits.append(link('Inspect local receipts', '#revision=' + revision))
+    view.append(limits)
+  }
   if (currentTriggerDiscrepancies.length) {
     view.append(
       el('p', 'Conflicting trigger times in this revision', 'warning'),
@@ -756,13 +827,13 @@ function render(
     label.append(el('small', edition[state], state))
     const title = el('span', item.subject?.trim() ? item.subject : 'Untitled report')
     if (discussions.has(i)) title.append(el('small', discussions.get(i)))
-    const receipt = el('small', 'Received ' + utc(item.receivedAt))
+    const receipt = el('small', availability(item, cases.mode))
     if (item.groupHint?.trim()) receipt.append(el('small', 'Archive group hint · ' + item.groupHint))
     row.append(el('b', 'GCN ' + item.number), title, label, receipt)
     const li = el('li')
     li.append(row)
     rows.append(li)
-    if (item.sha256 === previous && !view.querySelector('#return')) row.id = 'return'
+    if (reportId(item) === previous && !view.querySelector('#return')) row.id = 'return'
   }
   view.append(el('h2', 'Circulars'), rows)
 }
@@ -954,6 +1025,8 @@ async function load(message = '', warning = '') {
       (fragment && !revision) ||
       (latest && (selection?.decision || selection?.point)) ||
       (pin && (review || parsed?.[4])) ||
+      !reportMode(query) ||
+      (query.has('clock') && !at) ||
       (at && (latest || parsed?.[4] || pin))
     ) {
       history.replaceState(null, '', '/')
@@ -993,8 +1066,8 @@ async function load(message = '', warning = '') {
       )
         throw Error()
       if ((!latest || pin) && snapshot.visit) throw Error()
-      const exact = (stamp: string) => stamp.replace(/(\.\d*?)0+Z$/, '$1Z').replace('.Z', 'Z')
-      if (at && exact(at) !== exact(snapshot.cases.cutoff)) throw Error()
+      if (snapshot.cases.mode !== reportMode(query)) throw Error()
+      checkReports(snapshot.cases, at)
       const reviewing = latest && !pin && !selection?.eventId && (!review || !!snapshot.visit)
       snapshot.display = { query, pin, hideMap, latest: reviewing }
       if (latest) {
@@ -1014,9 +1087,10 @@ async function load(message = '', warning = '') {
       // the same prefix without the rejected link's names and filters.
       const missingEvent =
         selection?.eventId && !snapshot.assessment.events.some((e) => e.id === selection.eventId)
-      const missingReport = parsed && !snapshot.cases.reports.some((r) => r.sha256 === parsed[2])
-      if ((missingEvent || missingReport) && (query.size > (at ? 1 : 0) || parsed?.[4])) {
-        snapshot.display.query = new URLSearchParams(at ? { at } : {})
+      const missingReport = parsed && !snapshot.cases.reports.some((r) => reportId(r) === parsed[2])
+      const scope = timeScope(query)
+      if ((missingEvent || missingReport) && (query.size > scope.size || parsed?.[4])) {
+        snapshot.display.query = scope
         history.replaceState(null, '', caseRoute(snapshot))
         return load(
           '',

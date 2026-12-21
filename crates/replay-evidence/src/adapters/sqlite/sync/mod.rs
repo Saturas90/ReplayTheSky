@@ -12,6 +12,7 @@ use crate::app::{Profile, Result, StoreError, sync::*};
 use crate::core::{
     UtcTime,
     lookup::{Lookup, Measurement, ObjectId, Page, PageState, Plan, Synthetic},
+    time::Tai,
 };
 use event::Stored;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -112,10 +113,14 @@ impl SqliteStore<Circulars> {
         } else {
             None
         };
-        let view = self.reconciled_cases(
-            revision,
-            cutoff.parse().map_err(|_| StoreError::InvalidRecord)?,
-        )?;
+        // A plan belongs to a complete source publication. A shortened
+        // receipt prefix could silently reactivate a superseded position.
+        Tai::from_utc(cutoff.parse().map_err(|_| StoreError::InvalidRecord)?)
+            .ok_or(StoreError::InvalidRecord)?;
+        let view = self
+            .complete_events(revision, &Default::default())?
+            .assessed
+            .view;
         let plan = fink::plan(&view, report_sha256)?;
         if plan.seeds.is_empty() {
             return Err(StoreError::InvalidOperation);
@@ -139,13 +144,18 @@ impl SqliteStore<Circulars> {
 }
 
 impl Fink {
+    fn action_time(source: &impl Transport, earliest: UtcTime) -> Result<UtcTime> {
+        let at = source.now();
+        if at < earliest || Tai::from_utc(at).is_none() {
+            return Err(StoreError::InvalidOperation);
+        }
+        Ok(at)
+    }
+
     /// Each explicit refresh gets a new identity, including an empty reply.
     pub fn refresh(&mut self, source: &mut impl Transport) -> Result<Snapshot> {
         let _writer = self.writer()?;
-        let at = source.now();
-        if at < self.plan.scope.report_cutoff {
-            return Err(StoreError::InvalidOperation);
-        }
+        let at = Self::action_time(source, self.plan.scope.report_cutoff)?;
         let run = self.begin(at)?;
         self.execute(run, source)
     }
@@ -153,10 +163,7 @@ impl Fink {
     /// A retry from any saved handle resumes the same operation at its
     /// furthest durable position. A finished operation performs no fetch.
     pub fn retry(&mut self, handle: &str, source: &mut impl Transport) -> Result<Snapshot> {
-        let now = source.now();
-        if now < self.plan.scope.report_cutoff {
-            return Err(StoreError::InvalidOperation);
-        }
+        let now = Self::action_time(source, self.plan.scope.report_cutoff)?;
         let _writer = self.writer()?;
         let run = self.restore(handle, Some(now))?;
         let mut snapshot = self.execute(run, source)?;
@@ -196,10 +203,7 @@ impl Fink {
     fn execute(&self, mut run: Run, source: &mut impl Transport) -> Result<Snapshot> {
         let mut batch = Batch::new();
         while let Some((query, page)) = run.next(&self.plan)? {
-            let now = source.now();
-            if now < run.cutoff() {
-                return Err(StoreError::InvalidOperation);
-            }
+            let now = Self::action_time(source, run.cutoff())?;
             if let Some(until) = self
                 .cooldown(now)?
                 .max(run.retry_at().filter(|at| *at > now))

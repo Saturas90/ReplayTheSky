@@ -225,7 +225,9 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
             return Err(MISSING);
         }
         let received: UtcTime = at.parse().map_err(|_| MISSING)?;
-        if received.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true) != *at {
+        if replay_evidence::core::time::Tai::from_utc(received).is_none()
+            || received.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true) != *at
+        {
             return Err(MISSING);
         }
         let pin = SavedLookup {

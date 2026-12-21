@@ -50,8 +50,17 @@ export function reportRoute(
   return anchor === undefined ? href : href + '&source=' + anchor
 }
 
+export function reportId(report: Received['cases']['reports'][number]) {
+  return report.sha256 ?? report.payloadSha256
+}
+
 export function routeTo(snapshot: Received, index: number, anchor?: string | number) {
-  return reportRoute(snapshot.revision, snapshot.cases.reports[index].sha256, anchor, snapshot.display)
+  return reportRoute(
+    snapshot.revision,
+    reportId(snapshot.cases.reports[index]),
+    anchor,
+    snapshot.display,
+  )
 }
 
 export function utc(value: string | null) {

@@ -3,21 +3,12 @@
 ## Anchors
 
 - PROJECT_PLAN.md:74 and the accepted [archive imports](../ISSUE-0012/kontext.md#stand), [verified images](../ISSUE-0015/kontext.md#stand) and [event views](../ISSUE-0018/kontext.md#stand). [Clean Windows verification](https://github.com/Saturas90/ReplayTheSky/actions/runs/50685502168) passed on 14a93b4 without private images.
-- [What was knowable](../../event-correlation.md#what-was-knowable), [TIME1](../../acceptance.md#integrity-and-operations), [B1–B2](../../acceptance.md#case-b), [Q1](../../architecture.md#q1--open-an-event-at-a-cutoff), [navigation](../../sky-map-and-replay.md#one-view-at-a-time). Use an inclusive upper bound for each exact version. Unknown availability cannot authorize a strict view. An exposure axis cannot advance knowledge. Keep archive bias, inference and gaps visible. No lead scoring in reconstruction.
-- [IERS Bulletin 72 table](https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat) retrieved 2026-12-20, SHA-256 `6cb6f5d4b819f2e568e25db4b0b26d89dedf031fdffb18bc94d40f4e94e268d7`, expires 2027-06-28. Compare against [IAU SOFA Time Scale and Calendar Tools, revision 1.63](https://www.iausofa.org/s/sofa_ts_c.pdf#page=29) including 2006-01-15 21:24:37.5 UTC and 21:25:10.5 TAI. UTC 2016-12-31 23:59:60 and the following midnight must remain distinct. A binary JD can lose the difference between adjacent source decimals.
-- Rust paths relative to crates/replay-evidence. src/core/mod.rs:19,94,226, src/adapters/mod.rs:249, src/adapters/case_a/media.rs:56, src/core/correlation.rs and src/core/lookup/evaluate.rs:241. The frozen measurement has an explicit UTC assumption. Live Fink JD has no verified scale.
-- examples/browser/view.rs:98,404, src/web/navigation.ts:4, src/web/main.ts:296 and the [synthetic controls](../ISSUE-0009/kontext.md#stand). A measured March exposure or a later IRSA capture cannot place pixels in a strict March history.
-- examples/workspace/events.rs:97, src/adapters/sqlite/events.rs:87, src/adapters/circulars/mod.rs:119, case_b.rs:78. Late v1, an edit with the old creation date, a later group hint and a future lookup must not change earlier results. Keep receipt and publication provenance separate.
-
-## Units
-
-1. Rust conversions and closed time bounds. Pin the offset data, use continuous integer TAI for comparisons, preserve source precision, and exercise the conversion on Case A.
-2. Select the eligible Case A prefix by replay mode and project it through the API, map, timeline, detail, imagery and navigation. Retain the isolated synthetic controls.
-3. Apply the clocks to pinned workspace data and its browser paths. Check revisions, independently dated evidence, lookups, event lists, decisions and visits. Verify TIME1 and the integrated issue before acceptance.
+- [What was knowable](../../event-correlation.md#what-was-knowable), [TIME1](../../acceptance.md#integrity-and-operations), [B1–B2](../../acceptance.md#case-b), [Q1](../../architecture.md#q1--open-an-event-at-a-cutoff), [navigation](../../sky-map-and-replay.md#one-view-at-a-time). Apply inclusive version bounds and exclude unknown availability from strict views.
+- [IERS Bulletin 72 table](https://hpiers.obspm.fr/iers/bul/bulc/Leap_Second.dat) retrieved 2026-12-20, SHA-256 `6cb6f5d4b819f2e568e25db4b0b26d89dedf031fdffb18bc94d40f4e94e268d7`, expires 2027-06-28. Compare against [IAU SOFA Time Scale and Calendar Tools, revision 1.63](https://www.iausofa.org/s/sofa_ts_c.pdf#page=29) including 2006-01-15 21:24:37.5 UTC and 21:25:10.5 TAI.
 
 ## Verification
 
-Use focused Rust and browser tests and the offline Verify chain for each stable unit. Include the two private image packages locally. Keep all source bytes private.
+The local offline checks include both private image packages.
 
 ### Unit 1
 
@@ -31,10 +22,30 @@ Unit 1 on 14a93b4. Round 1 closed without blockers. Snapshot time-r1/ matched. T
 
 On 2026-12-20 the bounded anonymous JSON checks for [44068](https://gcn.nasa.gov/circulars/44068.json), [44075](https://gcn.nasa.gov/circulars/44075.json) and [44084](https://gcn.nasa.gov/circulars/44084.json) returned HTTP 200. The respective createdOn values were 1774098103196, 1774153952742 and 1774220780415. None supplied a version or edit time. Each /1.json variant returned HTTP 404. The [archive](https://gcn.nasa.gov/docs/circulars/archive) records original distribution but the [current URL](https://gcn.nasa.gov/docs/circulars/corrections) follows the latest version. Only publication notices have independent dates in March. Neither the paraphrases nor measurements have proven March receipts. Retain these limits in strict views. Use the explicitly labelled archive reconstruction for inferred content and the isolated synthetic schedule for the demo.
 
+At 584bcca the initial request failed with BadQuery and a pause test timed out. After correction 32 regular and three private Rust tests, 27 Playwright tests, 132 cold TIME1 views and quick checks passed. Both review snapshots matched. H1–H2 and M1–M3 were addressed per replay-r1/findings.md. Four browser and two Rust regressions failed first. Round 2 confirmed all five fixes. M4, M5, N1 and N2 were corrected per replay-r2/findings.md, covering both table bounds, fractional displays and inconsistent replies. All targeted checks and 31 Playwright tests passed. Offline npm run verify passed with unchanged replay-input/ on 584bcca plus the integrated unit (178 Cargo including private tests, 65 Vitest, 31 Playwright, 132 TIME1 cold views and browser and workspace suites). [Windows CI](https://github.com/Saturas90/ReplayTheSky/actions/runs/50698499175) passed on 05cea5c.
+
+### Unit 3
+
+The first new clock request returned 400 instead of 200 and a Fink test failed to compile during development. After correction, cargo test --locked --offline with the assessment, circulars, events, fink, fink_sync, gcn_import, reconciliation, sqlite and time targets passed 124 tests. cargo fmt --check, cargo clippy --locked --offline --all-targets -- -D warnings, npm run lint, npm run build and node scripts/rust-ui.mjs workspace-tests passed (13 scenarios including both viewport sizes). GCN responses were controlled, with no live workspace requests.
+
+Rounds 1 and 2 matched their snapshots. W1–W8 then W7–W12 were addressed in workspace-r1/ and workspace-r2/ (findings.md and fix.diff). Eight and six Rust counterexamples respectively and both browser counterchecks failed first. Then 145 and 146 Rust tests (one private test reserved for full verification), 13 workspace scenarios and quick checks passed. Positive public browser replies were controlled. Rust checked changed and removed future files using temporary SQLite.
+
+Round 3 confirmed W7, W8 and W10–W12. In-memory SQL probes with the four migrations and inspection of src/adapters/sqlite/events.rs:133–197 showed that damaged origin metadata can shift the first public receipt past a repeated delivery or substitute a later edition. A changed document number can also hide both intact requests. Check independently recorded origins and deliveries before exclusion or deduplication.
+
+On resumption workspace-r3-handoff/ matched. The new Astra/max author addressed W9, W13 and W14 per workspace-r3/findings.md and workspace-r3-handoff/fix.diff. All three Rust counterexamples failed first. After resolving a borrow error, 147 Rust tests, 13 workspace scenarios and quick checks passed. Private tests reserved for full verification.
+
+Round 4 confirmed W9, W13 and W14. workspace-r4/ matched. W15 and W16 addressed per workspace-r4/findings.md and fix.diff. Both journal counterexamples and the damaged future receipt failed first. Then 147 Rust tests, 13 workspace scenarios and quick checks passed.
+
+Round 5 confirmed W15 and W16. SQL probes and Rust inspection found that a complete journal record copied to another operation can hide the earliest public capture (sqlite/gcn/journal.rs:76–123). A malformed creation time can also block an earlier view despite two later edit bounds (sqlite/events.rs:150).
+
+On resumption workspace-r5-handoff/ matched. W17 and W18 were addressed per workspace-r5/findings.md and workspace-r5-handoff/fix.diff. Both SQLite counterexamples failed first. Then 147 Rust tests including crash recovery, 13 workspace scenarios and quick checks passed.
+
+Round 6 confirmed W17 and W18. workspace-r6/ matched. A fresh Astra/max author addressed W19 and W20 per workspace-r6/findings.md and fix.diff. An initial test filter was invalid. Both corrected SQLite counterchecks failed before the fixes. Then 147 Rust tests including recovery, 13 workspace scenarios and quick checks passed.
+
 ## Vertagt
 
 None.
 
 ## Stand
 
-Unit 2 at 584bcca submitted for independent review on replay-r1/. Initial requests failed with BadQuery. A later pause test timed out. After correction 32 regular and three private Rust tests, 27 Playwright tests, 132 cold TIME1 views and browser, formatting, Clippy and lint checks passed. Round 2 submitted on replay-r2/. H1–H2 and M1–M3 addressed in replay-r1/findings.md with replay-r1/fix.diff after matching the manifest. Four browser and two Rust counterexamples failed before correction. All targeted checks and 31 Playwright tests passed afterwards. Round 2 confirmed all five fixes and closed without blockers. Snapshot replay-r2/ matched. M4, M5, N1 and N2 fixed per replay-r2/findings.md. Both coverage boundaries, fractional displays and inconsistent replies were tested. The same targeted suites passed. Offline npm run verify passed with unchanged replay-input/ on 584bcca plus the integrated unit (178 Cargo including private tests, 65 Vitest, 31 Playwright, 132 TIME1 cold views and browser and workspace suites). Only this record changed for replay-commit/. Next start unit 3.
+ISSUE-0019 accepted on 05cea5c plus unit 3. Round 7 closed the Astra/max review. W19 and W20 confirmed fixed, no blockers. Snapshot workspace-r7/ matched. W21 resolved per workspace-r7/findings.md and fix.diff. Invalid UTF-8 reproduced before correction. Then 147 Rust tests, 13 workspace scenarios and quick checks passed. Offline npm run verify passed with unchanged workspace-input/ (186 Cargo including private checks and doctest, 65 Vitest, 31 Playwright, 132 cold TIME1 views, six verified IRSA images on both screen sizes and the workspace suite). No live service validation in the workspace. Separate the Rust maintenance audit from recovery.

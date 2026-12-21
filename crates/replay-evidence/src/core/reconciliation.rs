@@ -127,7 +127,7 @@ impl Edition<'_> {
                 number: &r.number,
                 version: r.version.as_deref(),
                 edited_on: r.edited_on,
-                available_by: r.received_at,
+                available_by: r.available_by(),
                 pairing: None,
                 positions: vec![],
             })

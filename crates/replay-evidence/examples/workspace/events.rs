@@ -5,7 +5,12 @@ use super::{
 };
 use replay_evidence::adapters::sqlite::{EventView, LookupPin};
 use replay_evidence::app::{Repository, Result, StoreError, sync::Mode};
-use replay_evidence::core::{UtcTime, events::EventFilter};
+use replay_evidence::core::{
+    UtcTime,
+    events::EventFilter,
+    reports::ReportClock,
+    time::{self, Format, Rounding, Time},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -13,6 +18,7 @@ pub struct Query {
     revision: Option<String>,
     lookup: Option<SavedLookup>,
     at: Option<UtcTime>,
+    clock: ReportClock,
     review: Option<String>,
     filter: EventFilter,
 }
@@ -27,8 +33,9 @@ fn utc(value: &str) -> Option<UtcTime> {
     {
         return None;
     }
-    let time: UtcTime = value.parse().ok()?;
-    (time.timestamp_subsec_nanos() < 1_000_000_000).then_some(time)
+    Time::parse(value, Format::Utc, Rounding::Exact)?
+        .latest
+        .utc()
 }
 
 impl Query {
@@ -43,6 +50,7 @@ impl Query {
         url.set_query(Some(query));
         let mut values = serde_json::Map::new();
         let mut at = None;
+        let mut clock = None;
         let mut review = None;
         for (key, value) in url.query_pairs() {
             if value.contains(char::REPLACEMENT_CHARACTER) || value.is_empty() {
@@ -66,21 +74,42 @@ impl Query {
                 at = Some(utc(&value)?);
                 continue;
             }
-            if matches!(key.as_ref(), "from" | "until") {
-                utc(&value)?;
+            if key == "clock" {
+                if clock.is_some() {
+                    return None;
+                }
+                clock = Some(match value.as_ref() {
+                    "received" => ReportClock::Received,
+                    "public" => ReportClock::Public,
+                    "archive" => ReportClock::Archive,
+                    _ => return None,
+                });
+                continue;
             }
-            if values
-                .insert(key.into_owned(), Value::String(value.into_owned()))
-                .is_some()
-            {
+            // A whole-day range includes the final leap second. An explicit
+            // 23:59:59.999999999Z must still end before that second.
+            let value = match key.as_ref() {
+                "until" if value.len() == 10 => {
+                    let end = utc(&format!("{value}T23:59:60.999999999Z"))
+                        .or_else(|| utc(&format!("{value}T23:59:59.999999999Z")))?;
+                    serde_json::to_value(end).ok()?
+                }
+                "from" | "until" => serde_json::to_value(utc(&value)?).ok()?,
+                _ => Value::String(value.into_owned()),
+            };
+            if values.insert(key.into_owned(), value).is_some() {
                 return None;
             }
+        }
+        if clock.is_some() && at.is_none() {
+            return None;
         }
         let filter = serde_json::from_value(Value::Object(values)).ok()?;
         Some(Self {
             revision,
             lookup,
             at,
+            clock: clock.unwrap_or(ReportClock::Received),
             review,
             filter,
         })
@@ -91,6 +120,9 @@ impl Query {
 struct Snapshot {
     #[serde(rename = "finkMode")]
     fink_mode: Mode,
+    #[serde(rename = "timeVersion")]
+    time_version: &'static str,
+    synthetic: bool,
     #[serde(flatten)]
     view: EventView,
 }
@@ -107,6 +139,7 @@ impl Workspace {
             revision,
             lookup,
             at,
+            clock,
             review,
             filter,
         } = query;
@@ -133,7 +166,7 @@ impl Workspace {
                 handle: &p.handle,
             });
             let view = if let Some(cutoff) = at {
-                store.events_at(&revision, cutoff, pin, &filter)?
+                store.events_on(&revision, cutoff, clock, pin, &filter)?
             } else {
                 let complete = store.complete_events(&revision, &filter)?;
                 if let Some(lookup) = &lookup {
@@ -150,7 +183,12 @@ impl Workspace {
             }
             view
         };
-        Ok(serde_json::to_vec(&Snapshot { fink_mode, view })?)
+        Ok(serde_json::to_vec(&Snapshot {
+            fink_mode,
+            time_version: time::VERSION,
+            synthetic: self.provider.synthetic_receipts(),
+            view,
+        })?)
     }
 
     pub fn acknowledge(&self, bytes: &[u8]) -> Result<Vec<u8>> {

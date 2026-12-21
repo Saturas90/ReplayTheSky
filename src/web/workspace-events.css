@@ -28,7 +28,7 @@ main:has(.event-clock) :is(a, button, input, select, summary, #return, #decision
   gap: 12px;
 }
 .event-clock form {
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
 }
 .event-clock small {
   margin-top: 6px;
@@ -43,6 +43,7 @@ main:has(.event-clock) :is(a, button, input, select, summary, #return, #decision
   color: #d3deef;
 }
 .event-clock input,
+.event-clock select,
 .event-filters input,
 .case-view .event-filters select {
   font: inherit;

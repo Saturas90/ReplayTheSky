@@ -601,6 +601,20 @@ async function lookups(page, width, dir, origin) {
   ])
     assert.equal(await post(field), 400)
   assert.equal((await fetch(path + 'latest')).status, 404)
+  if (width === 1280) {
+    const db = new DatabaseSync(join(dir, 'evidence.sqlite3'))
+    const { cutoff } = db.prepare('SELECT cutoff FROM revisions WHERE handle=?').get(revision)
+    const change = db.prepare('UPDATE revisions SET cutoff=? WHERE handle=?')
+    try {
+      change.run('2027-06-28T00:00:00.000000000Z', revision)
+      assert.equal(await post({}), 400)
+      change.run('2026-03-22T04:35:01.000000000Z', revision)
+      assert.equal(await post({}), 404)
+    } finally {
+      change.run(cutoff, revision)
+      db.close()
+    }
+  }
   assert.ok(!(await readdir(dir)).includes('fink.sqlite3'))
   if (width === 1280) {
     // Test the live retention prompt without a live transport. The server
@@ -831,6 +845,18 @@ async function lookups(page, width, dir, origin) {
   return { empty, exact, second: ids[1], check }
 }
 
+async function setClock(page, mode, at) {
+  const editor = page.locator('.event-clock')
+  await editor.locator('summary').click()
+  await editor.getByLabel('Replay mode').selectOption(mode)
+  await editor.getByLabel('Report cutoff · UTC').fill(at)
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await button(page, 'View reports').click()
+  await expect(editor.locator('summary')).toContainText(
+    { public: 'Public by', archive: 'Archive reconstruction', received: 'Received by' }[mode],
+  )
+}
+
 async function reassess(page, found, width) {
   const body = 'EP260321a: ' + sample.body
   const assess = page.getByRole('link', { name: 'Assess this lookup' })
@@ -856,6 +882,14 @@ async function reassess(page, found, width) {
   await page.reload()
   await expect(clock).toContainText('08:00:00 UTC')
   const report = page.url()
+  await setClock(page, 'archive', '2026-03-22T04:32:32.742Z')
+  await expect(search).toHaveValue('')
+  await expect(page.locator('body')).not.toContainText('ZTFtest')
+  assert.doesNotMatch(page.url(), /lookup=|report=|ZTFtest/)
+  await expect(page.locator('#lookup,.event-review')).toHaveCount(0)
+  await page.goBack()
+  await expect(clock).toBeFocused()
+  assert.equal(page.url(), report)
   for (const [name, destination] of [
     ['Reports only', search],
     ['Saved lookup · GCN 44075', assess],
@@ -941,6 +975,7 @@ async function reassess(page, found, width) {
   for (const [url, headers, status] of [
     [api, { Origin: 'null' }, 403],
     [api + '?at=2026-03-22T07:59:59Z', {}, 404],
+    [api + '?at=2026-03-22T08:00:00Z&clock=public', {}, 400],
     [api.replace('08:00:00Z', '08:00:01Z'), {}, 404],
     [api.replace(/\/[0-9a-f]{32}\/2026-/, '/latest/2026-'), {}, 404],
   ]) {
@@ -1319,8 +1354,101 @@ async function eventReview(page, width, origin, dir) {
   assert.equal(start.visit.previousRevision, null)
   const firstPin = await read('/' + start.revision)
   assert.equal('visit' in firstPin, false)
-  const publish = async (id, subject, body, version = 1) => {
-    await importFile(page, { circularId: id, subject, body, version, format: 'text/plain' })
+  const atCreation = '/' + start.revision + '?at=2026-03-22T04:32:32.742Z&clock='
+  const localOnly = await read(atCreation + 'public')
+  assert.equal(localOnly.cases.mode, 'strict-public')
+  assert.deepEqual(localOnly.cases.reports, [])
+  const inferred = await read(atCreation + 'archive')
+  assert.equal(inferred.cases.mode, 'reconstruction')
+  assert.equal(inferred.eventIndex.mapped, 1)
+  assert.equal(inferred.assessment.events[0].openedAt, '2026-03-22T04:32:32.742Z')
+  assert.equal(JSON.stringify(inferred).includes(start.cases.reports[0].sha256), false)
+  for (const invalid of [
+    '?clock=public',
+    '?clock=public&clock=archive&at=2026-03-22T04:32:32Z',
+    '?clock=archive&at=2016-12-30T23:59:60Z',
+    '?at=2026-03-22T04:32:32.7419999999Z',
+    '?at=2027-06-28T00:00:00Z',
+  ]) {
+    assert.equal((await fetch(api + '/' + start.revision + invalid)).status, 400)
+  }
+  const leap = await read(
+    '/' +
+      start.revision +
+      '?at=2016-12-31T23:59:60.999999999Z&from=2016-12-31T23:59:60Z&until=2016-12-31',
+  )
+  assert.equal(leap.cases.cutoff, '2016-12-31T23:59:60.999999999Z')
+  await setClock(page, 'public', '2026-03-22T04:32:32.742Z')
+  await expect(entry).toHaveCount(0)
+  await expect(page.locator('.rows li')).toHaveCount(0)
+  await setClock(page, 'archive', '2026-03-22T04:32:32.742Z')
+  await expect(entry).toHaveCount(1)
+  await expect(page.locator('.event-marks').getByRole('button')).toHaveCount(1)
+  await page.getByRole('searchbox').fill('EP260321a')
+  await button(page, 'Apply').click()
+  await expect(page).toHaveURL(/clock=archive&name=EP260321a/)
+  await entry.click()
+  await page.getByRole('link', { name: 'Open position passage' }).click()
+  await page.reload()
+  await expect(page.locator('#passage')).toContainText(position)
+  await expect(page.locator('.warning')).toContainText('bias')
+  await expect(page.locator('#lookup,.event-review,.archive')).toHaveCount(0)
+  assert.ok(page.url().includes('report=' + inferred.cases.reports[0].payloadSha256))
+  assert.ok(page.url().includes('clock=archive'))
+  await page.goBack()
+  await expect(page.locator('.event-sky')).toContainText('149.9287°')
+  await page.goBack()
+  await expect(entry).toBeFocused()
+  await page.getByRole('link', { name: 'Clear', exact: true }).click()
+  await expect(page.getByRole('searchbox')).toHaveValue('')
+  const bare = page.url()
+  assert.ok(bare.includes('clock=archive'))
+  for (const [cutoff, basis] of [
+    ['2026-03-22T04:32:32.741999999Z', 'createdOn'],
+    [inferred.cases.cutoff, 'publicCapture'],
+  ]) {
+    const reports = [{ ...inferred.cases.reports[0], basis }]
+    const cases = { ...inferred.cases, reports, cutoff }
+    await page.route('**/api/events/**', (route) => route.fulfill({ json: { ...inferred, cases } }), {
+      times: 1,
+    })
+    const response = page.waitForResponse('**/api/events/**')
+    await page.goto(bare.replace(/&at=[^&]+/, '&at=' + encodeURIComponent(cutoff)))
+    await response
+    await expect(page.getByRole('alert')).toBeVisible()
+    await expect(entry).toHaveCount(0)
+  }
+  // Exercise the browser's public edition boundary with a controlled
+  // response. The file itself remains ineligible for a public view.
+  const edit = inferred.cases.cutoff
+  for (const [cutoff, basis, editedOn, count] of [
+    [edit, 'editedOn', edit, 1],
+    ['2026-03-22T04:32:33Z', 'publicCapture', '2026-03-22T04:32:34Z', 0],
+    ['2026-03-22T04:32:34Z', 'publicCapture', null, 1],
+  ]) {
+    const reports = [{ ...inferred.cases.reports[0], version: null, basis, editedOn }]
+    const cases = { ...inferred.cases, reports, cutoff, mode: 'strict-public' }
+    await page.route('**/api/events/**', (route) => route.fulfill({ json: { ...inferred, cases } }), {
+      times: 1,
+    })
+    const response = page.waitForResponse('**/api/events/**')
+    await page.goto(
+      bare
+        .replace('clock=archive', 'clock=public')
+        .replace(/&at=[^&]+/, '&at=' + encodeURIComponent(cutoff)),
+    )
+    await response
+    await expect(entry).toHaveCount(count)
+    await expect(page.locator('.event-marks').getByRole('button')).toHaveCount(count)
+    if (!count) await expect(page.getByRole('alert')).toBeVisible()
+  }
+  await page.goto(bare + '&name=hidden&report=' + start.cases.reports[0].sha256)
+  await expect(page.getByRole('alert')).toContainText('Report unavailable')
+  assert.equal(page.url(), bare)
+  await page.getByRole('link', { name: 'Inspect local receipts' }).click()
+  await expect(page.locator('.rows')).toContainText('Received')
+  const publish = async (id, subject, body, version = 1, createdOn) => {
+    await importFile(page, { circularId: id, subject, body, version, createdOn, format: 'text/plain' })
     await expect(page.getByRole('status')).toContainText(String(id))
   }
   const lookup = page.locator('.event-review')
@@ -1329,12 +1457,31 @@ async function eventReview(page, width, origin, dir) {
   const ep = 'EP260321a'
   const grb = 'GRB 260321B'
   const point = 'GRB 260321B: SVOM/VT RA 25 deg, Dec 42 deg (J2000).'
-  await publish(9801, ep, 'ZTFtest is a candidate.')
+  await publish(9801, ep, 'ZTFtest is a candidate.', 1, sample.createdOn + 1)
   await publish(9802, grb, point)
   await expect(lookup).toHaveCount(0)
   await page.getByRole('link', { name: 'Latest events' }).click()
   await expect(lookup).toContainText('2 new')
   const before = await read()
+  assert.deepEqual(await read(atCreation.replace(start.revision, before.revision) + 'archive'), {
+    ...inferred,
+    revision: before.revision,
+  })
+  const review = page.url()
+  await setClock(page, 'archive', '2026-03-22T04:32:32.743Z')
+  await expect(lookup).toHaveCount(0)
+  await entry.click()
+  await page.getByRole('link', { name: /ZTFtest Supported/ }).click()
+  await expect(page.locator('#decision')).toContainText('04:32:32.743 UTC')
+  const archived = page.url()
+  await page.locator('#decision .citation').first().click()
+  await expect(page.locator('#passage')).toContainText('ZTFtest')
+  assert.ok(page.url().includes('clock=archive'))
+  await page.goBack()
+  await expect(page.locator('#decision')).toBeVisible()
+  assert.equal(page.url(), archived)
+  await page.goto(review)
+  await expect(lookup).toContainText('2 new')
   if (width === 1280) {
     // A forged earlier cutoff inside the saved evaluation must not shrink a
     // complete report pin. An explicit prefix still verifies independently.
@@ -1739,6 +1886,9 @@ async function exercise(browser, width, height, comparison = false, scripted = f
       const { empty, exact, second, check } = await lookups(page, width, dir, origin)
       await server.stop()
       server = undefined
+      await assert.rejects(async () => {
+        server = await start(dir, port)
+      })
       server = await start(dir, port, true)
       await page.goto(origin)
       await page.goto(check)

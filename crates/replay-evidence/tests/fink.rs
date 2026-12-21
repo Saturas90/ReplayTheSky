@@ -43,8 +43,8 @@ fn selected(body: &str) -> Plan {
             .unwrap();
     }
     let view = store.reconciled_cases(&revision, at("04:35:00")).unwrap();
-    assert!(plan(&view, &view.cases.reports[0].sha256).is_err());
-    plan(&view, &view.cases.reports[2].sha256).unwrap()
+    assert!(plan(&view, &view.cases.reports[0].receipt().unwrap().sha256).is_err());
+    plan(&view, &view.cases.reports[2].receipt().unwrap().sha256).unwrap()
 }
 
 fn first(plan: &Plan) -> Lookup {
@@ -207,6 +207,10 @@ fn each_refresh_requires_its_own_cone_and_an_eligible_history_for_a_spatial_cand
     let empty = [decode(&cone, b"[]", at("04:35:00"), 1, Last, None).unwrap()];
     let initial = plan.evaluate(&empty, at("04:35:00")).unwrap();
     assert_eq!(initial.requests[0].next_page, None);
+    assert!(matches!(
+        plan.evaluate(&empty, "2027-06-28T00:00:00Z".parse().unwrap()),
+        Err(InvalidRefresh::WrongScope)
+    ));
     let mut pages = vec![page(&cone, CONE)];
     let expanded = plan.evaluate(&pages, at("08:00:00")).unwrap();
     assert!(expanded.spatial.is_empty());

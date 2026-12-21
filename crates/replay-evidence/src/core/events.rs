@@ -29,7 +29,7 @@ pub enum EventStatus {
     Decision(State),
 }
 
-/// Both bounds are inclusive UTC receipt instants of the event opening.
+/// Both bounds are inclusive UTC instants on the selected event clock.
 /// Names preserve suffixes and case. A GRB can also use its spaced form.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -53,7 +53,7 @@ impl EventFilter {
             && [self.from, self.until]
                 .into_iter()
                 .flatten()
-                .all(|t| t.timestamp_subsec_nanos() < 1_000_000_000)
+                .all(|t| super::time::Tai::from_utc(t).is_some())
     }
 
     fn accepts(&self, row: &EventRow, assessment: &Assessment) -> bool {
@@ -225,7 +225,7 @@ fn assemble(
     let mut output = 32_768usize;
     for next in order.into_iter().map(Some).chain([None]) {
         let closed_at = next.and_then(|i| events[i].closed_at);
-        while end < reports.len() && closed_at.is_none_or(|at| reports[end].received_at < at) {
+        while end < reports.len() && closed_at.is_none_or(|at| reports[end].available_by() < at) {
             let chain = documents.entry(&reports[end].number).or_default();
             for i in chain.leaders() {
                 work = work.checked_sub(1)?;

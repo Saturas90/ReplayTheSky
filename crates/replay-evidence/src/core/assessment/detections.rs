@@ -8,6 +8,7 @@ use crate::core::{
     lookup::{Evaluation, Measurement, Origin},
     reconciliation::{Analysis, Anchor, Work},
     reports::{Detail, Report},
+    time::Tai,
 };
 use serde::Serialize;
 
@@ -153,7 +154,7 @@ impl<'a> Selected<'a> {
     }
 }
 
-fn timing(start: Option<UtcTime>, times: &[Option<UtcTime>]) -> Timing {
+fn timing(start: Option<Tai>, times: &[Option<Tai>]) -> Timing {
     let Some(t) = start else {
         return Timing::Unresolved;
     };
@@ -287,7 +288,7 @@ impl Context<'_> {
                     Angle::positive_arcseconds(location.radius_arcsec_decimal.as_deref()?).ok()?;
                 let distance = angles::between([&ra, &dec], row.row.centre.each_ref())?;
                 let inside = distance.within(&radius, None)?;
-                let start = row.row.synthetic_start_utc;
+                let start = row.row.synthetic_start_utc.and_then(Tai::from_utc);
                 let timing = if conflict {
                     Timing::Unresolved
                 } else {

@@ -13,7 +13,7 @@ mod tests;
 
 use super::circulars::{self, Circulars, ImportResult};
 use crate::app::*;
-use crate::core::{Delivery, Request, Snapshot, UtcTime};
+use crate::core::{Delivery, Request, Snapshot, UtcTime, time::Tai};
 use chrono::{Datelike, SecondsFormat};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
@@ -171,9 +171,15 @@ pub struct SqliteStore<P> {
 
 impl<P: Pipeline> SqliteStore<P> {
     pub fn open(root: impl AsRef<Path>, pipeline: P) -> Result<Self> {
-        let root = root.as_ref();
+        Self::open_profile(root.as_ref(), pipeline, &P::PROFILE)
+    }
+
+    fn open_profile(root: &Path, pipeline: P, profile: &Profile) -> Result<Self> {
         fs::create_dir_all(root)?;
-        let db = schema::open(&root.join("evidence.sqlite3"), &P::PROFILE, schema::CURRENT)?;
+        let db = schema::open(&root.join("evidence.sqlite3"), profile, schema::CURRENT)?;
+        if profile.rule == Circulars::PROFILE.rule {
+            gcn::check_profile(&db, profile)?;
+        }
         let dir = root.join("blobs");
         fs::create_dir_all(&dir)?;
         if !fs::symlink_metadata(&dir)?.is_dir() {
@@ -549,6 +555,13 @@ impl SqliteStore<Frozen> {
 }
 
 impl SqliteStore<Circulars> {
+    /// Scripted workspace receipts, including local uploads, must never
+    /// reopen under the ordinary received profile, or vice versa.
+    pub fn open_synthetic(root: impl AsRef<Path>) -> Result<Self> {
+        let profile = gcn::receipt_profile(crate::app::gcn::Mode::Synthetic);
+        Self::open_profile(root.as_ref(), Circulars, &profile)
+    }
+
     /// One actual receipt per invocation. Pass None for a local file or
     /// the exact requested decimal ID for a selected Circular response.
     pub fn import_circular(
@@ -586,8 +599,22 @@ impl SqliteStore<Circulars> {
         })
     }
 
+    // Raw receipts and historical runs remain readable outside the table.
+    // Only a supported UTC prefix can underpin a strict interpretation.
+    fn received_inputs(&self, revision: &str, cutoff: UtcTime) -> Result<Vec<Input>> {
+        let bound = Tai::from_utc(cutoff).ok_or(StoreError::InvalidRecord)?;
+        let inputs = self.read(revision, cutoff)?;
+        if inputs
+            .iter()
+            .any(|i| Tai::from_utc(i.received_at).is_none_or(|t| t > bound))
+        {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(inputs)
+    }
+
     pub fn cases(&self, revision: &str, cutoff: UtcTime) -> Result<crate::core::reports::Cases> {
-        circulars::replay(&self.read(revision, cutoff)?, cutoff)
+        circulars::replay(&self.received_inputs(revision, cutoff)?, cutoff)
     }
 
     /// Retrospective interpretation of the same pinned prefix. The published
@@ -597,6 +624,6 @@ impl SqliteStore<Circulars> {
         revision: &str,
         cutoff: UtcTime,
     ) -> Result<circulars::Reconciled> {
-        circulars::reconcile(&self.read(revision, cutoff)?, cutoff)
+        circulars::reconcile(&self.received_inputs(revision, cutoff)?, cutoff)
     }
 }
