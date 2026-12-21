@@ -306,7 +306,6 @@ impl Extractor {
             let prior_candidate = scope.single().is_some()
                 && self.claims.last().is_some_and(|r| r.kind == "proposed");
             let subject = c.span("subject", i, i);
-            scope.add(subject.clone());
             let predicate: Vec<_> = c
                 .words
                 .iter()
@@ -329,14 +328,16 @@ impl Extractor {
                 None
             };
             if let Some(kind) = kind {
-                let mut reading = label(kind, c.word(i), c.passage());
-                reading.context.push(subject);
-                self.push(reading)?;
                 if negative {
                     scope.ambiguous = true;
+                } else {
+                    scope.add(subject.clone());
                 }
-                return Ok(());
+                let mut reading = label(kind, c.word(i), c.passage());
+                reading.context.push(subject);
+                return self.push(reading);
             }
+            scope.add(subject);
         }
 
         if c.field == "body"

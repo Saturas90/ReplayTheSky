@@ -255,7 +255,7 @@ impl Fink {
         let mut run = Run {
             assessment_limited: false,
             previous_variants: vec![],
-            refresh: first.handle.clone(),
+            refresh: head.refresh,
             started_at: first.at()?,
             blocked_until: first.retry()?,
             pages: vec![],
@@ -288,12 +288,13 @@ impl Fink {
         let progress = run.progress(&evaluation);
         let counts = run.counts(&evaluation);
         let evaluation = serde_json::to_value(evaluation)?;
+        let last_success_at = head.last_success()?;
         Ok(Snapshot {
-            revision: self.revision.clone(),
+            revision: head.revision,
             mode: self.mode,
             started_at: run.started_at,
             received_at: run.cutoff(),
-            last_success_at: head.last_success()?,
+            last_success_at,
             progress,
             assessment_limited: run.assessment_limited,
             retry_at: run.retry_at(),

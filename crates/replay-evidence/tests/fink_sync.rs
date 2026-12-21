@@ -37,14 +37,13 @@ fn row(id: &str) -> String {
     )
 }
 
-fn selected(store: &mut SqliteStore<Circulars>, body: &str) -> (String, String) {
+fn selected(store: &mut SqliteStore<Circulars>, body: &str) -> TestResult<(String, String)> {
     let report = json!({"circularId":44075,"format":"text/plain","version":1,"body":body});
     let revision = store
-        .import_circular(at("04:35:00"), report.to_string().as_bytes(), None)
-        .unwrap()
+        .import_circular(at("04:35:00"), report.to_string().as_bytes(), None)?
         .revision
-        .unwrap();
-    let view = store.reconciled_cases(&revision, at("04:35:00")).unwrap();
+        .ok_or("missing fixture revision")?;
+    let view = store.reconciled_cases(&revision, at("04:35:00"))?;
     let receipt = view
         .cases
         .reports
@@ -54,8 +53,8 @@ fn selected(store: &mut SqliteStore<Circulars>, body: &str) -> (String, String) 
             Availability::Received(receipt) => Some(receipt),
             Availability::Release { .. } => None,
         })
-        .unwrap();
-    (revision, receipt.sha256)
+        .ok_or("missing fixture receipt")?;
+    Ok((revision, receipt.sha256))
 }
 
 struct Script {
@@ -112,7 +111,7 @@ fn page(text: &str) -> Reply {
 fn a_reply_crossing_table_expiry_is_retained_without_a_strict_publication() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, POSITION);
+        let (revision, report) = selected(&mut store, POSITION)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let mut source = Script::new("08:00:00", [page("[]")]);
         source.clock = "2027-06-27T23:59:59.999999999Z".parse()?;
@@ -137,7 +136,7 @@ fn a_reply_crossing_table_expiry_is_retained_without_a_strict_publication() -> T
 fn fresh_cone_after_empty_without_a_named_report_keeps_both_views() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, POSITION);
+        let (revision, report) = selected(&mut store, POSITION)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let empty = sync.refresh(&mut Script::new("04:35:00", [page("[]")]))?;
         assert_eq!(empty.progress, Progress::Complete);
@@ -195,7 +194,7 @@ fn failed(reason: Failure) -> Reply {
 fn missing_page_resumes_after_restart_and_keeps_adjacent_ids_and_the_pinned_report() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let mut script = Script::new(
             "08:00:00",
@@ -221,7 +220,7 @@ fn missing_page_resumes_after_restart_and_keeps_adjacent_ids_and_the_pinned_repo
                 None,
             )?
             .revision
-            .unwrap();
+            .ok_or("missing fixture revision")?;
         assert!(matches!(
             store
                 .fink(&revision2, &report, Mode::Synthetic)?
@@ -274,7 +273,7 @@ fn missing_page_resumes_after_restart_and_keeps_adjacent_ids_and_the_pinned_repo
 fn retry_after_exponential_delay_and_retry_limit_survive_a_restart() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, POSITION);
+        let (revision, report) = selected(&mut store, POSITION)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let until = at("08:03:00");
         let later = Reply::Failed {
@@ -325,7 +324,7 @@ fn retry_after_exponential_delay_and_retry_limit_survive_a_restart() -> TestResu
 fn pending_capture_survives_publication_failure_without_another_request() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let db = Connection::open(dir.join("fink.sqlite3"))?;
         db.execute_batch(
@@ -359,7 +358,7 @@ fn later_conflicting_science_suppresses_support_without_rewriting_the_first_refr
 {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, POSITION);
+        let (revision, report) = selected(&mut store, POSITION)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let original = row(FIRST);
         let refresh = |sync: &mut replay_evidence::adapters::sqlite::Fink, time, text: &str| {
@@ -437,7 +436,7 @@ fn later_conflicting_science_suppresses_support_without_rewriting_the_first_refr
 fn revalidation_is_scoped_and_never_completes_an_unverified_live_time() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut live = store.fink(&revision, &report, Mode::Live)?;
         let one = Reply::Page {
             bytes: row(FIRST).into_bytes(),
@@ -481,7 +480,7 @@ fn revalidation_is_scoped_and_never_completes_an_unverified_live_time() -> TestR
 fn damaged_evidence_and_schema_drift_are_unavailable_while_circulars_stay_readable() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let first = sync.refresh(&mut Script::new("08:00:00", [page("[]")]))?;
         let next = sync.refresh(&mut Script::new("08:10:00", [page(&row(FIRST))]))?;
@@ -529,7 +528,7 @@ fn damaged_evidence_and_schema_drift_are_unavailable_while_circulars_stay_readab
 fn each_batch_caps_pages_and_objects_and_keeps_remaining_work() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, POSITION);
+        let (revision, report) = selected(&mut store, POSITION)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let objects = (0..11)
             .map(|id| json!({"i:objectId":format!("ZTFz{id:02}")}))
@@ -563,7 +562,7 @@ fn each_batch_caps_pages_and_objects_and_keeps_remaining_work() -> TestResult {
 fn stopped_partial_and_empty_outcomes_remain_distinct_without_raw_diagnostics() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         // The input budget still rejects more than 100,000 unknown fields.
         let fields = (0..200)
@@ -636,7 +635,7 @@ fn one_provider_writer_releases_sqlite_and_stops_on_a_page_of_unknown_rows() -> 
     }
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, &format!("{POSITION} {NAMED}"));
+        let (revision, report) = selected(&mut store, &format!("{POSITION} {NAMED}"))?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let mut transport = DuringFetch {
             db: Connection::open(dir.join("fink.sqlite3"))?,
@@ -656,7 +655,7 @@ fn same_detection_across_report_and_revision_can_only_oppose_the_current_measure
 {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, POSITION);
+        let (revision, report) = selected(&mut store, POSITION)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let first = sync.refresh(&mut Script::new(
             "08:00:00",
@@ -666,7 +665,7 @@ fn same_detection_across_report_and_revision_can_only_oppose_the_current_measure
         let next = store
             .import_circular(at("04:36:00"), source.to_string().as_bytes(), None)?
             .revision
-            .unwrap();
+            .ok_or("missing fixture revision")?;
         let cases = store.cases(&next, at("04:36:00"))?;
         let other = cases
             .reports
@@ -705,7 +704,7 @@ fn local_gaps_leave_independent_queries_and_their_retry_budget_available() -> Te
         let (revision, report) = selected(
             &mut store,
             &format!("{POSITION} {NAMED} ZTFaaa is a candidate."),
-        );
+        )?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let mut script = Script::new(
             "08:00:00",
@@ -748,7 +747,7 @@ fn local_gaps_leave_independent_queries_and_their_retry_budget_available() -> Te
 fn only_a_single_entity_tag_or_http_date_can_revalidate_bytes() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut sync = store.fink(&revision, &report, Mode::Live)?;
         for (validator, valid) in [
             (Validator::ETag("*".into()), false),
@@ -786,7 +785,7 @@ fn only_a_single_entity_tag_or_http_date_can_revalidate_bytes() -> TestResult {
 fn a_repeat_is_not_a_new_dependency_of_every_later_snapshot() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut sync = store.fink(&revision, &report, Mode::Live)?;
         let first = Reply::Page {
             bytes: row(FIRST).into_bytes(),
@@ -826,7 +825,7 @@ fn prior_conflicts_participate_in_the_same_budget_before_and_after_publication()
             .map(|i| POSITION.replace("149.9287", &format!("149.9287{i:02}")))
             .collect::<Vec<_>>()
             .join(" ");
-        let (revision, report) = selected(&mut store, &body);
+        let (revision, report) = selected(&mut store, &body)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let mut run = |time, reply| -> Result<_, StoreError> {
             let mut script = Script::new(time, []);
@@ -879,7 +878,7 @@ fn prior_conflicts_participate_in_the_same_budget_before_and_after_publication()
 fn retry_before_a_pending_receipt_cannot_publish_or_refetch_it() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let deferred = sync.refresh(&mut Script::new("08:00:00", [failed(Failure::Timeout)]))?;
         let db = Connection::open(dir.join("fink.sqlite3"))?;
@@ -908,7 +907,7 @@ fn retry_before_a_pending_receipt_cannot_publish_or_refetch_it() -> TestResult {
 fn effective_provider_wait_is_reported_without_rewriting_the_saved_deadline() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, POSITION);
+        let (revision, report) = selected(&mut store, POSITION)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let wait = |time| Reply::Failed {
             reason: Failure::RateLimited,
@@ -938,7 +937,7 @@ fn an_untrustworthy_variant_index_cannot_make_a_changed_measurement_unique() -> 
     ] {
         with_scratch(|dir| {
             let mut store = SqliteStore::open(dir, Circulars)?;
-            let (revision, report) = selected(&mut store, NAMED);
+            let (revision, report) = selected(&mut store, NAMED)?;
             let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
             let original = sync.refresh(&mut Script::new("08:00:00", [page(&row(FIRST))]))?;
             let db = Connection::open(dir.join("fink.sqlite3"))?;
@@ -969,7 +968,7 @@ fn conflicts_arriving_between_history_pages_cannot_strand_success_or_failure() -
                 .map(|i| POSITION.replace("149.9287", &format!("149.9287{i:02}")))
                 .collect::<Vec<_>>()
                 .join(" ");
-            let (revision, report) = selected(&mut store, &body);
+            let (revision, report) = selected(&mut store, &body)?;
             let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
             let one = row(FIRST);
             let repeated = vec![&one[1..one.len() - 1]; 4001].join(",");
@@ -991,7 +990,7 @@ fn conflicts_arriving_between_history_pages_cannot_strand_success_or_failure() -
             let other = store
                 .import_circular(at("08:30:00"), source.to_string().as_bytes(), None)?
                 .revision
-                .unwrap();
+                .ok_or("missing fixture revision")?;
             let cases = store.cases(&other, at("08:30:00"))?;
             let receipt = cases
                 .reports
@@ -1044,7 +1043,7 @@ fn conflicts_arriving_between_history_pages_cannot_strand_success_or_failure() -
 fn unchecked_witnesses_cannot_turn_into_accepted_detections_on_resume() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, NAMED);
+        let (revision, report) = selected(&mut store, NAMED)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let ids = ["1", "2", "3", "4", "5", "6", "7"];
         let rows = ids.map(|id| row(id).trim_matches(['[', ']']).to_owned());
@@ -1099,7 +1098,7 @@ fn unsupported_trigger_dates_cannot_establish_exposure_order() -> TestResult {
         with_scratch(|dir| {
             let mut store = SqliteStore::open(dir, Circulars)?;
             let body = format!("{POSITION} EP260321a: WXT trigger 01:00:00 UTC on {day}.");
-            let (revision, report) = selected(&mut store, &body);
+            let (revision, report) = selected(&mut store, &body)?;
             let saved =
                 store
                     .fink(&revision, &report, Mode::Synthetic)?
@@ -1131,7 +1130,7 @@ fn pinned_rows_reassess_a_shifted_position_without_claiming_another_search() -> 
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
         let trigger = "EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22.";
-        let (revision, report) = selected(&mut store, &format!("{POSITION} {trigger}"));
+        let (revision, report) = selected(&mut store, &format!("{POSITION} {trigger}"))?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let saved = sync.refresh(&mut Script::new(
             "08:00:00",
@@ -1177,7 +1176,7 @@ fn pinned_rows_reassess_a_shifted_position_without_claiming_another_search() -> 
             last = store
                 .import_circular(at(t), correction.to_string().as_bytes(), None)?
                 .revision
-                .unwrap();
+                .ok_or("missing fixture revision")?;
         }
         let view = store.assessed_cases(&last, at("10:00:00"), pin)?;
         assert_eq!(view.view.reconciliation.work.len(), 3);
@@ -1246,7 +1245,7 @@ fn multiple_neighbours_retain_their_rows_and_only_distinct_follow_up_exposures_a
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
         let body = format!("{POSITION} EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22.");
-        let (revision, report) = selected(&mut store, &body);
+        let (revision, report) = selected(&mut store, &body)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let cone = r#"[{"i:objectId":"ZTFtest"},{"i:objectId":"ZTFother"}]"#;
         let mut neighbour = controlled("42", PageState::Last);
@@ -1302,7 +1301,7 @@ fn multiple_neighbours_retain_their_rows_and_only_distinct_follow_up_exposures_a
         let revision2 = store
             .import_circular(at("09:00:00"), later.to_string().as_bytes(), None)?
             .revision
-            .unwrap();
+            .ok_or("missing fixture revision")?;
         let revised = store
             .assessed_cases(&revision2, at("09:00:00"), pin)?
             .assessment;
@@ -1323,12 +1322,12 @@ fn the_named_attachment_survives_a_withdrawn_nomination_without_becoming_a_spati
         let revision = store
             .import_circular(at("04:35:00"), nomination.to_string().as_bytes(), None)?
             .revision
-            .unwrap();
+            .ok_or("missing fixture revision")?;
         let report = store
             .cases(&revision, at("04:35:00"))?
             .reports
             .pop()
-            .unwrap();
+            .ok_or("missing nomination report")?;
         let receipt = report.receipt().ok_or("missing receipt")?;
         let mut sync = store.fink(&revision, &receipt.sha256, Mode::Synthetic)?;
         let saved = sync.refresh(&mut Script::new(
@@ -1346,7 +1345,7 @@ fn the_named_attachment_survives_a_withdrawn_nomination_without_becoming_a_spati
         let later = store
             .import_circular(at("10:00:00"), withdrawal.to_string().as_bytes(), None)?
             .revision
-            .unwrap();
+            .ok_or("missing fixture revision")?;
         let view = store.assessed_cases(&later, at("10:00:00"), pin)?;
         assert_eq!(
             view.lookup.unwrap().evaluation["attachments"][0]["state"],
@@ -1364,16 +1363,14 @@ fn the_named_attachment_survives_a_withdrawn_nomination_without_becoming_a_spati
     })
 }
 
-fn saved_position(store: &mut SqliteStore<Circulars>) -> (String, String, String) {
-    let (revision, report) = selected(store, POSITION);
-    let mut sync = store.fink(&revision, &report, Mode::Synthetic).unwrap();
-    let saved = sync
-        .refresh(&mut Script::new(
-            "08:00:00",
-            [page(CONE), controlled(FIRST, PageState::Last)],
-        ))
-        .unwrap();
-    (revision, report, saved.handle)
+fn saved_position(store: &mut SqliteStore<Circulars>) -> TestResult<(String, String, String)> {
+    let (revision, report) = selected(store, POSITION)?;
+    let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
+    let saved = sync.refresh(&mut Script::new(
+        "08:00:00",
+        [page(CONE), controlled(FIRST, PageState::Last)],
+    ))?;
+    Ok((revision, report, saved.handle))
 }
 
 #[test]
@@ -1381,7 +1378,7 @@ fn the_trigger_only_report_can_dispute_or_remove_the_timing_basis() -> TestResul
     for version in [1, 2] {
         with_scratch(|dir| {
             let mut store = SqliteStore::open(dir, Circulars)?;
-            let (revision, report, handle) = saved_position(&mut store);
+            let (revision, report, handle) = saved_position(&mut store)?;
             let pin = Some(LookupPin {
                 revision: &revision,
                 report_sha256: &report,
@@ -1401,7 +1398,7 @@ fn the_trigger_only_report_can_dispute_or_remove_the_timing_basis() -> TestResul
                 latest = store
                     .import_circular(at(time), trigger.to_string().as_bytes(), None)?
                     .revision
-                    .unwrap();
+                    .ok_or("missing fixture revision")?;
             }
             let view = store
                 .assessed_cases(&latest, at("09:00:00"), pin)?
@@ -1436,7 +1433,7 @@ fn the_trigger_only_report_can_dispute_or_remove_the_timing_basis() -> TestResul
 fn a_new_canonical_representative_preserves_the_original_raw_lookup_pin() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report, handle) = saved_position(&mut store);
+        let (revision, report, handle) = saved_position(&mut store)?;
         let pin = Some(LookupPin {
             revision: &revision,
             report_sha256: &report,
@@ -1451,7 +1448,7 @@ fn a_new_canonical_representative_preserves_the_original_raw_lookup_pin() -> Tes
                 Some("44075"),
             )?
             .revision
-            .unwrap();
+            .ok_or("missing fixture revision")?;
         let reports = store.cases(&latest, at("08:00:00"))?.reports;
         assert_eq!(reports.len(), 1);
         assert_ne!(
@@ -1475,7 +1472,7 @@ fn backdating_the_loss_of_a_query_origin_preserves_other_assessments_and_the_pin
     for (version, time) in [(1, "04:35:00"), (2, "04:30:00")] {
         with_scratch(|dir| {
             let mut store = SqliteStore::open(dir, Circulars)?;
-            let (revision, report, handle) = saved_position(&mut store);
+            let (revision, report, handle) = saved_position(&mut store)?;
             let pin = Some(LookupPin {
                 revision: &revision,
                 report_sha256: &report,
@@ -1488,7 +1485,7 @@ fn backdating_the_loss_of_a_query_origin_preserves_other_assessments_and_the_pin
             let latest = store
                 .import_circular(at("09:00:00"), other.to_string().as_bytes(), None)?
                 .revision
-                .unwrap();
+                .ok_or("missing fixture revision")?;
             let view = store.assessed_cases(&latest, at("09:00:00"), pin)?;
             assert!(view.view.reconciliation.work.is_empty());
             assert!(!view.assessment.limited);
@@ -1531,7 +1528,7 @@ fn backdating_the_loss_of_a_query_origin_preserves_other_assessments_and_the_pin
                 let revision = store
                     .import_circular(at("09:30:00"), unrelated.to_string().as_bytes(), None)?
                     .revision
-                    .unwrap();
+                    .ok_or("missing fixture revision")?;
                 let next = store
                     .assessed_cases(&revision, at("09:30:00"), pin)?
                     .assessment;
@@ -1550,7 +1547,7 @@ fn replaying_one_of_two_conflicting_rows_preserves_the_page_without_an_extra_dec
 {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report) = selected(&mut store, POSITION);
+        let (revision, report) = selected(&mut store, POSITION)?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let mut first = page(&row(FIRST));
         let mut changed = page(&row(FIRST).replace("19.699455", "19.8"));
@@ -1611,7 +1608,7 @@ fn competing_circles_compare_the_same_supplied_row_across_an_unchanged_edition()
             let body = format!(
                 "{POSITION} {far} {other_event} EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22."
             );
-            let (revision, report) = selected(&mut store, &body);
+            let (revision, report) = selected(&mut store, &body)?;
             let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
             let mut script =
                 Script::new("08:00:00", [page(CONE), controlled(FIRST, PageState::Last)]);
@@ -1629,7 +1626,7 @@ fn competing_circles_compare_the_same_supplied_row_across_an_unchanged_edition()
             let later = store
                 .import_circular(at("09:00:00"), same.to_string().as_bytes(), None)?
                 .revision
-                .unwrap();
+                .ok_or("missing fixture revision")?;
             let view = store.assessed_cases(&later, at("09:00:00"), pin)?;
             assert_eq!(view.assessment.decisions.len(), 2);
             for (edition, d) in view.assessment.decisions.iter().enumerate() {
@@ -1666,7 +1663,7 @@ fn a_wide_revised_circle_can_compare_known_rows_but_an_unverified_frame_or_radiu
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
         let trigger = "EP260321a: WXT trigger 01:00:00 UTC on 2026-03-22.";
-        let (revision, report) = selected(&mut store, &format!("{POSITION} {trigger}"));
+        let (revision, report) = selected(&mut store, &format!("{POSITION} {trigger}"))?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let saved = sync.refresh(&mut Script::new(
             "08:00:00",
@@ -1693,7 +1690,7 @@ fn a_wide_revised_circle_can_compare_known_rows_but_an_unverified_frame_or_radiu
             later = store
                 .import_circular(at(time), edited.to_string().as_bytes(), None)?
                 .revision
-                .unwrap();
+                .ok_or("missing fixture revision")?;
         }
         let view = store.assessed_cases(&later, at("11:00:00"), pin)?;
         assert_eq!(view.view.reconciliation.work.len(), 4);
@@ -1723,7 +1720,7 @@ fn an_ineligible_lookup_cannot_reveal_its_report_hash_or_the_health_of_future_by
 {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let (revision, report, handle) = saved_position(&mut store);
+        let (revision, report, handle) = saved_position(&mut store)?;
         let pin = LookupPin {
             revision: &revision,
             report_sha256: &report,

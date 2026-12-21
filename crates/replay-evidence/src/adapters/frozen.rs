@@ -1,6 +1,6 @@
 //! Bridge the existing normalized fixtures to the same port as local imports.
 mod bounds;
-use super::{decode, snapshot};
+use super::{decode_evidence, snapshot};
 use crate::app::*;
 use crate::core::correlation::{Source, evaluate};
 use crate::core::{Angle, Delivery, Evidence, Snapshot, UtcTime};
@@ -70,9 +70,15 @@ impl Pipeline for Frozen {
     };
 
     fn extract(&self, delivery: &Delivery<'_>) -> std::result::Result<Extraction, Rejection> {
-        let receipt = decode(delivery, vec![]).map_err(|_| Rejection::InvalidEvidence)?;
+        let evidence = decode_evidence(
+            &delivery.request,
+            delivery.bytes,
+            delivery.received_at,
+            None,
+        )
+        .map_err(|_| Rejection::InvalidEvidence)?;
         let mut facts = Extraction::default();
-        match receipt.evidence {
+        match evidence {
             Evidence::Circular(report) => {
                 // Every position repeats these keys in derived requests. Limit
                 // this expansion before cloning claims or evaluating the run.
@@ -171,8 +177,8 @@ impl Pipeline for Frozen {
         for item in &result.candidates {
             let mut evidence = BTreeSet::new();
             let mut add = |source: Source<'_>, role| -> Result<()> {
-                let id = operations.get(&source).ok_or(StoreError::InvalidRecord)?;
-                if evidence.insert(((*id).clone(), role)) {
+                let &id = operations.get(&source).ok_or(StoreError::InvalidRecord)?;
+                if evidence.insert((id, role)) {
                     links.charge(1)?;
                 }
                 Ok(())
@@ -221,7 +227,10 @@ impl Pipeline for Frozen {
                 candid: item.detection.candid.into(),
                 assessment: format!("{:?}", item.assessment),
                 detail: json!(item),
-                evidence,
+                evidence: evidence
+                    .into_iter()
+                    .map(|(id, role)| (id.clone(), role))
+                    .collect(),
             });
         }
         Ok(Run {

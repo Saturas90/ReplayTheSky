@@ -16,13 +16,17 @@ impl<'de> Visitor<'de> for Record {
         out.write_str("a bounded JSON object")
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut keys = BTreeSet::new();
         let mut fields = vec![];
         while let Some(key) = map.next_key::<String>()? {
-            if keys.len() >= 256 || key.len() > 256 || !keys.insert(key.clone()) {
+            if fields.len() >= 256 || key.len() > 256 {
                 return Err(A::Error::custom("invalid object keys"));
             }
             fields.push((key, map.next_value()?));
+        }
+        // Borrow the decoded keys after collection so field order stays intact.
+        let mut keys = BTreeSet::new();
+        if fields.iter().any(|(key, _)| !keys.insert(key)) {
+            return Err(A::Error::custom("invalid object keys"));
         }
         Ok(fields)
     }

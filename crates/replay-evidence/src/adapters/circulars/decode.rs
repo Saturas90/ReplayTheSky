@@ -1,7 +1,7 @@
 use super::{LOCAL_FILE, Publication};
 use crate::adapters::json::{check_extra, id, object};
 use crate::app::{MAX_DATA_BYTES, Rejection};
-use crate::core::{Delivery, Request, UtcTime, reports::ReportClock};
+use crate::core::{Request, UtcTime, reports::ReportClock};
 use chrono::Datelike;
 
 fn millis(raw: &str, error: Rejection) -> Result<UtcTime, Rejection> {
@@ -21,13 +21,14 @@ fn string(raw: &str, max: usize, error: Rejection) -> Result<String, Rejection> 
 }
 
 pub(super) fn decode(
-    delivery: &Delivery<'_>,
+    request: &Request,
+    bytes: &[u8],
     clock: ReportClock,
 ) -> Result<Publication, Rejection> {
-    let Request::Circular(expected) = &delivery.request else {
+    let Request::Circular(expected) = request else {
         return Err(Rejection::WrongIdentity);
     };
-    parse(delivery.bytes, expected, clock == ReportClock::Received)
+    parse(bytes, expected, clock == ReportClock::Received)
 }
 
 pub(super) fn document(bytes: &[u8], expected: &str) -> Result<Publication, Rejection> {

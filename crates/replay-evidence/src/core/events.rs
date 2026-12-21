@@ -125,7 +125,9 @@ pub struct EventIndex {
 
 impl EventRow {
     fn record(&mut self, decision: &Decision) {
-        if !decision.observations.is_empty() || !decision.uncompared.is_empty() {
+        if (!decision.observations.is_empty() || !decision.uncompared.is_empty())
+            && !self.instruments.contains("ZTF")
+        {
             self.instruments.insert("ZTF".into());
         }
         self.reports.extend(
@@ -166,7 +168,9 @@ impl EventRow {
             let Some(name) = &reading.target else {
                 continue;
             };
-            self.instruments.insert(name.clone());
+            if !self.instruments.contains(name) {
+                self.instruments.insert(name.clone());
+            }
             if instrument.is_some_and(|s| s != name) {
                 continue;
             }
@@ -221,6 +225,7 @@ fn assemble(
     let mut leaders = BTreeSet::new();
     let mut end = 0;
     let mut index = EventIndex::default();
+    let mut origins = BTreeMap::<_, BTreeSet<usize>>::new();
     let mut work = 1_000_000usize;
     let mut output = 32_768usize;
     for next in order.into_iter().map(Some).chain([None]) {
@@ -248,9 +253,8 @@ fn assemble(
                 // A backdated correction can suppress a withdrawal throughout
                 // the new history. Keep its exact source on the affected member.
                 if closed_at.is_none() && !decision.withdrawals.is_empty() {
-                    index
-                        .origins
-                        .entry(decision.event.clone())
+                    origins
+                        .entry(&decision.event)
                         .or_default()
                         .extend(decision.withdrawals.iter().map(|action| action.report));
                 }
@@ -275,7 +279,7 @@ fn assemble(
                 }
                 let scope = &scopes[i];
                 if closed_at.is_none() {
-                    index.origins.entry(member.clone()).or_default().insert(i);
+                    origins.entry(member).or_default().insert(i);
                 }
                 work = work.checked_sub(scope.positions.len() + scope.triggers.len())?;
                 for (event, claim) in &scope.positions {
@@ -299,9 +303,17 @@ fn assemble(
         output = output
             .checked_sub(1 + row.reports.len() + row.measurements.len() + row.decisions.len())?;
         row.project(reports, filter.instrument.as_deref());
-        index.instruments.extend(row.instruments.iter().cloned());
+        for name in &row.instruments {
+            if !index.instruments.contains(name) {
+                index.instruments.insert(name.clone());
+            }
+        }
         index.rows.push(row);
     }
+    index.origins = origins
+        .into_iter()
+        .map(|(name, ids)| (name.clone(), ids))
+        .collect();
     index.leaders = leaders;
     index.rows.sort_by_key(|row| {
         let e = &events[row.event];

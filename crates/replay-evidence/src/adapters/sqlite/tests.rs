@@ -208,7 +208,7 @@ impl Pipeline for Interleaved<'_> {
                 other.resume()?;
             }
             Some(Interruption::FileLoss) => {
-                let newest = inputs.last().unwrap();
+                let newest = inputs.last().ok_or(StoreError::InvalidRecord)?;
                 fs::remove_file(self.path.join("blobs").join(&newest.sha256))?;
             }
             None => {}
@@ -808,26 +808,20 @@ fn databases_cross_windows_and_unix_migration_line_endings() -> TestResult {
 fn indeterminate_polar_distance_keeps_both_search_origins() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Frozen)?;
-        let schedule = case_a::pilot();
-        for (id, index, from, to) in [
-            ("position", 1, "0.4177", "90"),
-            ("cone", 2, "0.4177", "90"),
+        let mut schedule = case_a::pilot().into_iter().skip(1);
+        for (id, from, to) in [
+            ("position", "0.4177", "90"),
+            ("cone", "0.4177", "90"),
             (
                 "history",
-                3,
                 "0.4184451",
                 "89.999999999999999999999999999999999",
             ),
         ] {
-            let bytes = std::str::from_utf8(schedule[index].bytes)?.replace(from, to);
-            store.capture(
-                id,
-                &Delivery {
-                    bytes: bytes.as_bytes(),
-                    ..schedule[index].clone()
-                },
-                Retention::Local,
-            )?;
+            let mut item = schedule.next().ok_or("missing polar search input")?;
+            let bytes = std::str::from_utf8(item.bytes)?.replace(from, to);
+            item.bytes = bytes.as_bytes();
+            store.capture(id, &item, Retention::Local)?;
         }
         let handle = store.resume()?.ok_or("no revision after polar search")?;
         let run = store.published_run(&handle)?;

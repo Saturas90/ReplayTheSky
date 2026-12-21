@@ -59,7 +59,7 @@ pub(crate) struct Selected<'a> {
     pub evaluation: &'a Evaluation<'a>,
     pub original: &'a Analysis,
     pub report: usize,
-    pub witnesses: BTreeMap<String, UtcTime>,
+    pub witnesses: BTreeMap<&'a str, UtcTime>,
 }
 
 pub(super) struct Detection<'a> {
@@ -97,7 +97,7 @@ impl<'a> Selected<'a> {
             let earlier = first.entry(&row.candid).or_insert(row);
             if !earlier.same_science(row) {
                 conflicts
-                    .entry(row.candid.clone())
+                    .entry(row.candid.as_str())
                     .and_modify(|t| *t = time.min(*t))
                     .or_insert(time);
             }
@@ -132,7 +132,7 @@ impl<'a> Selected<'a> {
                     queried,
                     origin: index,
                     event,
-                    conflict_at: conflicts.get(&row.candid).copied(),
+                    conflict_at: conflicts.get(row.candid.as_str()).copied(),
                     cone: path.cone,
                     history: path.history,
                     page: path.page,

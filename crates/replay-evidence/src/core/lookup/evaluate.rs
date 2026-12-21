@@ -36,11 +36,25 @@ impl Plan {
             }
             due.entry(&page.query).or_default().push(page);
         }
-        let mut seeds = self.seeds.clone();
+        // Keep the plan's cone order. Coalesce named and returned histories
+        // by borrowed ID before copying the key into its single work item.
+        let mut cones = Vec::new();
+        let mut histories = BTreeMap::new();
+        for (query, origins) in &self.seeds {
+            match query {
+                Lookup::Cone(_) => cones.push((query.clone(), origins.clone())),
+                Lookup::History(id) => {
+                    histories.insert(id, origins.clone());
+                }
+            }
+        }
+        let mut cones = cones.into_iter();
         let mut requests = Vec::new();
-        // The enum's order places all cones before all histories. Newly
-        // discovered objects can therefore share the same named work.
-        while let Some((query, origins)) = seeds.pop_first() {
+        while let Some((query, origins)) = cones.next().or_else(|| {
+            histories
+                .pop_first()
+                .map(|(id, origins)| (Lookup::History(id.clone()), origins))
+        }) {
             let mut replies = due.remove(&query).unwrap_or_default();
             replies.sort_unstable_by_key(|page| page.number);
             let mut next_page = Some(1);
@@ -57,8 +71,8 @@ impl Plan {
                     PageState::Last | PageState::Truncated => None,
                 };
                 for object in &page.objects {
-                    seeds
-                        .entry(Lookup::History(object.object_id.clone()))
+                    histories
+                        .entry(&object.object_id)
                         .or_default()
                         .push(Origin::Returned {
                             cone: requests.len(),

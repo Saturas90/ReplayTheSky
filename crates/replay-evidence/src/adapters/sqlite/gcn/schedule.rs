@@ -90,6 +90,17 @@ impl Journal {
         }
     }
 
+    pub(super) fn requeue(&mut self, job: &CircularRequest) {
+        let queued = self
+            .pending
+            .iter()
+            .position(|pending| pending == job)
+            .and_then(|index| self.pending.remove(index));
+        self.pending.retain(|pending| pending != job);
+        self.pending
+            .push_back(queued.unwrap_or_else(|| job.clone()));
+    }
+
     pub fn select(&mut self) -> Result<()> {
         for index in 0..self.run.selected.len() {
             let number = latest(&self.run.selected[index])?;
@@ -233,11 +244,11 @@ impl Journal {
         job: &CircularRequest,
         success: bool,
     ) -> Result<()> {
-        self.pending.retain(|pending| pending != job);
         if job.version().is_none() && !success {
-            self.enqueue(job.clone());
+            self.requeue(job);
             return Ok(());
         }
+        self.pending.retain(|pending| pending != job);
         // A newly received latest edition may itself have closed an old gap.
         // Rebuild its one queued history request from the actual publication.
         let prior = self

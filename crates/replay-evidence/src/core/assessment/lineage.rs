@@ -85,7 +85,11 @@ impl Lineage {
     // A verified historical request still identifies its own episode
     // when a backdated replacement drops the original position entirely.
     pub fn record_origin(&mut self, event: &str, report: usize) {
-        self.origins.entry(event.into()).or_default().insert(report);
+        if let Some(origins) = self.origins.get_mut(event) {
+            origins.insert(report);
+        } else {
+            self.origins.insert(event.into(), BTreeSet::from([report]));
+        }
     }
 
     pub fn advance(
@@ -140,14 +144,19 @@ impl Lineage {
             if next.contains_key(name) {
                 continue;
             }
-            let mut members = vec![name.clone()];
-            if let Some(other) = partners.get(name.as_str()) {
-                members.push((*other).to_owned())
+            // Partners are disjoint. Move each active key into its next group
+            // once, keeping the previous episode index for each participant.
+            let mut members = vec![];
+            let mut previous = BTreeSet::new();
+            for member in std::iter::once(name.as_str()).chain(partners.get(name.as_str()).copied())
+            {
+                if let Some((key, index)) = self.active.remove_entry(member) {
+                    members.push(key);
+                    previous.insert(index);
+                } else {
+                    members.push(member.to_owned());
+                }
             }
-            let previous: BTreeSet<_> = members
-                .iter()
-                .filter_map(|m| self.active.get(m).copied())
-                .collect();
             let index = if let Some(&j) = previous.first()
                 && self.events[j].members == members
             {

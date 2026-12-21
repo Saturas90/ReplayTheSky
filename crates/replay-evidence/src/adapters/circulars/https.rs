@@ -105,8 +105,8 @@ mod tests {
     }
 
     #[test]
-    fn exact_scopes_and_media_survive_the_http_boundary() {
-        let client = Client::builder().no_proxy().build().unwrap();
+    fn exact_scopes_and_media_survive_the_http_boundary() -> reqwest::Result<()> {
+        let client = Client::builder().no_proxy().build()?;
         for (request, path, expected, other) in [
             (
                 Request::Archive(ArchivePage::Second),
@@ -151,11 +151,13 @@ mod tests {
                 Err(Failure::Oversize)
             ));
         }
+        Ok(())
     }
 
     #[test]
-    fn conditional_archive_requests_reject_revalidation_of_a_different_representation() {
-        let client = Client::builder().no_proxy().build().unwrap();
+    fn conditional_archive_requests_reject_revalidation_of_a_different_representation()
+    -> reqwest::Result<()> {
+        let client = Client::builder().no_proxy().build()?;
         let mut job = fetch(&Request::Archive(ArchivePage::First));
         let unchanged = || Wire::builder().status(304);
         assert!(matches!(
@@ -182,6 +184,7 @@ mod tests {
         let invalid = Validator::ETag("*".into());
         job.validator = Some(&invalid);
         assert!(matches!(get(&client, &job), Err(Failure::Format)));
+        Ok(())
     }
 
     #[test]

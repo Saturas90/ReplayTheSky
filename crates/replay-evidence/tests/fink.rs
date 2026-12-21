@@ -10,9 +10,9 @@ use replay_evidence::core::{
     lookup::{InvalidRefresh, Lookup, Origin, Page, PageState::*, Plan, Synthetic},
 };
 use serde_json::json;
-#[path = "support/scratch.rs"]
-mod scratch;
-use scratch::Scratch;
+#[path = "support/database.rs"]
+mod database;
+use database::{TestResult, with_scratch};
 
 const FIRST: &str = "3367316265315015017";
 const SECOND: &str = "3367316265315015018";
@@ -25,26 +25,32 @@ fn at(time: &str) -> UtcTime {
     format!("2026-03-22T{time}Z").parse().unwrap()
 }
 
-fn selected(body: &str) -> Plan {
-    let dir = Scratch::new();
-    let mut store = SqliteStore::open(&dir.0, Circulars).unwrap();
-    let mut revision = String::new();
-    for (number, version, text, time) in [
-        (11, 1, "ZTFoutdated is a candidate.", "04:30:00"),
-        (12, 1, "ZTFunselected is a candidate.", "04:31:00"),
-        (11, 2, body, "04:35:00"),
-    ] {
-        let report =
-            json!({"circularId":number,"format":"text/plain","version":version,"body":text});
-        revision = store
-            .import_circular(at(time), report.to_string().as_bytes(), None)
-            .unwrap()
-            .revision
-            .unwrap();
-    }
-    let view = store.reconciled_cases(&revision, at("04:35:00")).unwrap();
-    assert!(plan(&view, &view.cases.reports[0].receipt().unwrap().sha256).is_err());
-    plan(&view, &view.cases.reports[2].receipt().unwrap().sha256).unwrap()
+fn selected(body: &str) -> TestResult<Plan> {
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let mut revision = String::new();
+        for (number, version, text, time) in [
+            (11, 1, "ZTFoutdated is a candidate.", "04:30:00"),
+            (12, 1, "ZTFunselected is a candidate.", "04:31:00"),
+            (11, 2, body, "04:35:00"),
+        ] {
+            let report =
+                json!({"circularId":number,"format":"text/plain","version":version,"body":text});
+            revision = store
+                .import_circular(at(time), report.to_string().as_bytes(), None)?
+                .revision
+                .ok_or("missing fixture revision")?;
+        }
+        let view = store.reconciled_cases(&revision, at("04:35:00"))?;
+        let old = view.cases.reports[0]
+            .receipt()
+            .ok_or("missing superseded receipt")?;
+        let current = view.cases.reports[2]
+            .receipt()
+            .ok_or("missing current receipt")?;
+        assert!(plan(&view, &old.sha256).is_err());
+        Ok(plan(&view, &current.sha256)?)
+    })
 }
 
 fn first(plan: &Plan) -> Lookup {
@@ -64,8 +70,8 @@ fn row(id: &str) -> String {
 }
 
 #[test]
-fn adjacent_unquoted_tokens_survive_an_object_history_response() {
-    let plan = selected(NAMED);
+fn adjacent_unquoted_tokens_survive_an_object_history_response() -> TestResult {
+    let plan = selected(NAMED)?;
     let query = first(&plan);
     let response = format!("[{},{}]", row(FIRST), row(SECOND))
         .replace("0.175448}", r#"null,"i:pid":9007199254740993,"i:isdiffpos":"f","i:drb":0.725,"i:drbversion":"test","extra":{"x":1},"assumedUtc":"2026-03-22T07:35:25Z","completeBinUtc":"2026-03-22T07:35:25Z"}"#);
@@ -83,15 +89,17 @@ fn adjacent_unquoted_tokens_survive_an_object_history_response() {
     let view = plan.evaluate(&pages, at("08:00:00")).unwrap();
     assert!(view.spatial.is_empty());
     assert_eq!(view.attachments[0].state, Unresolved);
-    let response = serde_json::to_value(view).unwrap();
+    let response = serde_json::to_value(view)?;
     let rows = &response["requests"][0]["pages"][0]["detections"];
     assert_eq!(rows[0]["candid"], FIRST);
     assert_eq!(rows[1]["candid"], SECOND);
+    Ok(())
 }
 
 #[test]
-fn malformed_rows_are_quarantined_without_losing_their_neighbours_or_leaking_values() {
-    let query = first(&selected(NAMED));
+fn malformed_rows_are_quarantined_without_losing_their_neighbours_or_leaking_values() -> TestResult
+{
+    let query = first(&selected(NAMED)?);
     let invalid = [
         row("1e2"),
         row("12.0"),
@@ -117,13 +125,15 @@ fn malformed_rows_are_quarantined_without_losing_their_neighbours_or_leaking_val
         ("000002", 99, None)
     );
     assert_eq!(result.detections[1].row, invalid.len() + 1);
-    let output = serde_json::to_string(&result).unwrap();
+    let output = serde_json::to_string(&result)?;
     assert!(!output.contains("secret") && !output.contains("ZTFdifferent"));
+    Ok(())
 }
 
 #[test]
-fn arrays_have_hard_size_and_structure_limits_and_an_empty_body_is_not_an_empty_array() {
-    let query = first(&selected(POSITION));
+fn arrays_have_hard_size_and_structure_limits_and_an_empty_body_is_not_an_empty_array() -> TestResult
+{
+    let query = first(&selected(POSITION)?);
     let read = |bytes: &[u8]| decode(&query, bytes, at("04:35:00"), 1, Last, None);
     assert!(matches!(read(b""), Err(Rejection::Empty)));
     assert!(matches!(
@@ -141,17 +151,40 @@ fn arrays_have_hard_size_and_structure_limits_and_an_empty_body_is_not_an_empty_
     }
     let empty = read(b"[]").unwrap();
     assert!(empty.objects.is_empty() && empty.quarantine.is_empty());
+    for (count, length, valid) in [(256, 256, true), (257, 256, false), (256, 257, false)] {
+        let extras = (2..count)
+            .map(|i| format!(r#","extra{i}":0"#))
+            .collect::<String>();
+        let row = format!(
+            r#"[{{"{}":0,"i:objectId":"ZTFtest"{extras}}}]"#,
+            "z".repeat(length)
+        );
+        let page = read(row.as_bytes()).unwrap();
+        assert_eq!(page.objects.len(), usize::from(valid));
+        assert_eq!(page.quarantine.len(), usize::from(!valid));
+        if valid {
+            assert_eq!(
+                page.unknown_fields,
+                (0..count)
+                    .filter(|&i| i != 1)
+                    .map(|i| (0, i))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+    Ok(())
 }
 
 #[test]
-fn only_the_selected_current_sources_generate_work_and_both_causes_survive_deduplication() {
+fn only_the_selected_current_sources_generate_work_and_both_causes_survive_deduplication()
+-> TestResult {
     let other = POSITION
         .replace("149.9287", "149.928700")
         .replace("10 arcsec", "10.0 arcsec");
     let wide = POSITION.replace("10 arcsec", "3 arcmin");
     let plan = selected(&format!(
         "{POSITION} {other} {wide} {NAMED} ZTFdenied is not a candidate. For comparison, ZTFanother is a candidate."
-    ));
+    ))?;
     let start = plan.evaluate(&[], at("04:35:00")).unwrap();
     assert_eq!(start.requests.len(), 2);
     let cone = &start.requests[0];
@@ -195,14 +228,16 @@ fn only_the_selected_current_sources_generate_work_and_both_causes_survive_dedup
     assert!(view.spatial.is_empty());
     assert_eq!(view.attachments[0].possible, [FIRST].into());
     assert_eq!(
-        serde_json::to_value(&view).unwrap()["pendingFollowups"],
+        serde_json::to_value(&view)?["pendingFollowups"],
         json!([{"cone":0,"history":1}, {"cone":0,"history":2}])
     );
+    Ok(())
 }
 
 #[test]
-fn each_refresh_requires_its_own_cone_and_an_eligible_history_for_a_spatial_candidate() {
-    let plan = selected(POSITION);
+fn each_refresh_requires_its_own_cone_and_an_eligible_history_for_a_spatial_candidate() -> TestResult
+{
+    let plan = selected(POSITION)?;
     let cone = first(&plan);
     let empty = [decode(&cone, b"[]", at("04:35:00"), 1, Last, None).unwrap()];
     let initial = plan.evaluate(&empty, at("04:35:00")).unwrap();
@@ -240,11 +275,13 @@ fn each_refresh_requires_its_own_cone_and_an_eligible_history_for_a_spatial_cand
         plan.evaluate(&pages, at("08:00:00")),
         Err(InvalidRefresh::WrongScope)
     ));
+    Ok(())
 }
 
 #[test]
-fn missing_page_keeps_uniqueness_open_and_a_second_matching_detection_makes_it_ambiguous() {
-    let plan = selected(NAMED);
+fn missing_page_keeps_uniqueness_open_and_a_second_matching_detection_makes_it_ambiguous()
+-> TestResult {
+    let plan = selected(NAMED)?;
     let query = first(&plan);
     let control = |id: &str| Synthetic {
         start_utc_by_candid: [(id.into(), at("07:35:25"))].into(),
@@ -301,11 +338,12 @@ fn missing_page_keeps_uniqueness_open_and_a_second_matching_detection_makes_it_a
             IncompleteCoverage
         );
     }
+    Ok(())
 }
 
 #[test]
-fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision() {
-    let plan = selected(&NAMED.replace("19.7", "19.70"));
+fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision() -> TestResult {
+    let plan = selected(&NAMED.replace("19.7", "19.70"))?;
     let query = first(&plan);
     for (time, filter, mag, state) in [
         ("07:35:24.500", "1", "20.005", Attached),
@@ -335,7 +373,7 @@ fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision
         assert_eq!(view.attachments[0].state, state, "{time} {filter} {mag}");
     }
 
-    let plan = selected(&NAMED.replace("2026-03-22 at 07:35:25", "2017-01-01 at 00:00:00"));
+    let plan = selected(&NAMED.replace("2026-03-22 at 07:35:25", "2017-01-01 at 00:00:00"))?;
     let query = first(&plan);
     let body = format!("[{}]", row(FIRST));
     for (time, expected) in [("23:59:59.750", Unresolved), ("23:59:60.500", Attached)] {
@@ -377,6 +415,7 @@ fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision
         let page = decode(&query, b"[]", received, 1, Last, Some(&control));
         assert_eq!(page.is_ok(), complete);
     }
+    Ok(())
 }
 
 #[test]
@@ -393,8 +432,8 @@ fn duplicate_synthetic_start_keys_cannot_replace_the_first_exposure_time() {
 }
 
 #[test]
-fn changed_scientific_fields_keep_both_rows_and_withhold_a_unique_candidate() {
-    let plan = selected(&format!("{POSITION} {NAMED}"));
+fn changed_scientific_fields_keep_both_rows_and_withhold_a_unique_candidate() -> TestResult {
+    let plan = selected(&format!("{POSITION} {NAMED}"))?;
     let pending = plan.evaluate(&[], at("08:00:00")).unwrap();
     let history = format!(
         "[{},{}]",
@@ -428,4 +467,5 @@ fn changed_scientific_fields_keep_both_rows_and_withhold_a_unique_candidate() {
             assert_eq!(result.spatial[0].candidate, !conflict);
         }
     }
+    Ok(())
 }

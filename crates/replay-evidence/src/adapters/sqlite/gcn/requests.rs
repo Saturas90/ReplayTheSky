@@ -131,8 +131,7 @@ impl SqliteStore<Circulars> {
         if let Outcome::Failed(reason) = attempt.outcome {
             if let Request::Circular(job) = &attempt.request {
                 if reason.transient() {
-                    state.pending.retain(|pending| pending != job);
-                    state.pending.push_back(job.clone());
+                    state.requeue(job);
                 } else {
                     state.advance(self, job, false)?;
                 }

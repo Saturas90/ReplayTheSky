@@ -49,8 +49,8 @@ fn rejects_special_destinations_and_never_uses_an_alternate_port() {
 }
 
 #[test]
-fn exact_query_and_scoped_validator_on_the_fixed_https_authority() {
-    let client = Client::builder().no_proxy().build().unwrap();
+fn exact_query_and_scoped_validator_on_the_fixed_https_authority() -> reqwest::Result<()> {
+    let client = Client::builder().no_proxy().build()?;
     let cone = Lookup::Cone(Circle {
         centre_deg: ["14.00000000000000001".into(), "-2".into()],
         radius_arcsec: "10".into(),
@@ -90,6 +90,7 @@ fn exact_query_and_scoped_validator_on_the_fixed_https_authority() {
             ..
         }
     ));
+    Ok(())
 }
 
 #[test]
@@ -265,14 +266,13 @@ impl http_body::Body for Stream {
 }
 
 #[test]
-fn chunked_bodies_still_obey_the_byte_limit_and_the_original_deadline() {
+fn chunked_bodies_still_obey_the_byte_limit_and_the_original_deadline() -> http::Result<()> {
     for (stall, expected) in [(true, Failure::Timeout), (false, Failure::Oversize)] {
         let stream = reqwest::Body::wrap(Stream { stall, sent: 0 });
         let response = Wire::builder()
             .header(CONTENT_TYPE, "application/json")
             .header(TRANSFER_ENCODING, "chunked")
-            .body(stream)
-            .unwrap()
+            .body(stream)?
             .into();
         let timeout = if stall {
             Duration::from_millis(10)
@@ -282,4 +282,5 @@ fn chunked_bodies_still_obey_the_byte_limit_and_the_original_deadline() {
         let reply = run(timeout, response_body(response, None, FinkHttps.now()));
         assert!(matches!(reply, Reply::Failed {reason,..} if reason == expected));
     }
+    Ok(())
 }

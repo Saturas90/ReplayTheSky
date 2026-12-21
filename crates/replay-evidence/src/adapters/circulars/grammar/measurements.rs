@@ -338,7 +338,6 @@ pub(super) fn photometry(
     };
     let words: Vec<_> = c.words.iter().map(|w| w.text).collect();
     let mut claim = label("measurement", &subject.text, c.passage());
-    claim.context.push(subject.clone());
     let band_ok = |band: &str| matches!(band, "g" | "r" | "i");
     if let [
         "The",
@@ -366,6 +365,7 @@ pub(super) fn photometry(
             time: None,
             scale: None,
         };
+        claim.context.push(subject);
         return Some(claim);
     }
     let first = usize::from(explicit == Some(0));
@@ -405,5 +405,6 @@ pub(super) fn photometry(
         time: Some(time),
         scale,
     };
+    claim.context.push(subject);
     Some(claim)
 }

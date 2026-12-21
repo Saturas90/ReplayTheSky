@@ -300,7 +300,24 @@ fn decode_entry(
     retries: Vec<UtcTime>,
     archive_cutoff: Option<UtcTime>,
 ) -> Result<Receipt, String> {
-    let evidence = match &request {
+    let evidence = decode_evidence(&request, bytes, at, archive_cutoff)?;
+    Ok(Receipt {
+        request,
+        received_at: at,
+        sha256: format!("{:x}", Sha256::digest(bytes)),
+        bytes: bytes.to_vec(),
+        evidence,
+        retries,
+    })
+}
+
+fn decode_evidence(
+    request: &Request,
+    bytes: &[u8],
+    at: UtcTime,
+    archive_cutoff: Option<UtcTime>,
+) -> Result<Evidence, String> {
+    Ok(match request {
         Request::Circular(number) => {
             Evidence::Circular(Box::new(circular(parse(bytes)?, number, at)?))
         }
@@ -352,14 +369,6 @@ fn decode_entry(
                 rows,
             })
         }
-    };
-    Ok(Receipt {
-        request,
-        received_at: at,
-        sha256: format!("{:x}", Sha256::digest(bytes)),
-        bytes: bytes.to_vec(),
-        evidence,
-        retries,
     })
 }
 

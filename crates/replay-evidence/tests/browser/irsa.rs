@@ -133,9 +133,13 @@ fn irsa_real_packets_reject_swaps_and_keep_all_earlier_prefixes_cold() -> TestRe
         .nth(2)
         .ok_or("missing project root")?
         .join(".local/qualification-0014");
-    let [first, second] = manifest
-        .each_ref()
-        .map(|b| b["uri"].as_str().unwrap().rsplit('/').next().unwrap());
+    let [first, second] = manifest.each_ref().map(|b| {
+        b["uri"]
+            .as_str()
+            .and_then(|uri| uri.rsplit('/').next())
+            .ok_or("missing archive URI")
+    });
+    let (first, second) = (first?, second?);
     // Bound these independent inputs even if a private file changed on disk.
     let load = |name: &str| -> TestResult<Vec<u8>> {
         let mut bytes = vec![];

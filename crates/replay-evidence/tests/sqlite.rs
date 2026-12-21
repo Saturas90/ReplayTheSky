@@ -1,6 +1,6 @@
 use replay_evidence::adapters::{case_a, snapshot, sqlite::SqliteStore};
 use replay_evidence::app::{Frozen, Repository, Retention, Status, StoreError};
-use replay_evidence::core::{Delivery, correlation::evaluate};
+use replay_evidence::core::correlation::evaluate;
 use rusqlite::Connection;
 use std::fs;
 #[path = "support/database.rs"]
@@ -42,14 +42,14 @@ fn id1_crosses_the_sql_text_key_and_joins_without_rounding() -> TestResult {
         let mut store = SqliteStore::open(dir, Frozen)?;
         let schedule = case_a::pilot();
         let expected = ["3367316265315015017", "3367316265315015018"];
-        let adjacent = std::str::from_utf8(schedule[3].bytes)?.replace(expected[0], expected[1]);
-        let other = Delivery {
-            bytes: adjacent.as_bytes(),
-            ..schedule[3].clone()
-        };
-        for (n, item) in schedule.iter().chain([&other]).enumerate() {
+        for (n, item) in schedule.iter().enumerate() {
             store.capture(&n.to_string(), item, Retention::Local)?;
         }
+        let next = schedule.len().to_string();
+        let mut other = schedule.into_iter().nth(3).ok_or("missing history")?;
+        let adjacent = std::str::from_utf8(other.bytes)?.replace(expected[0], expected[1]);
+        other.bytes = adjacent.as_bytes();
+        store.capture(&next, &other, Retention::Local)?;
         let handle = store.resume()?.ok_or("no revision after adjacent IDs")?;
         let run = store.published_run(&handle)?;
         let db = Connection::open(dir.join("evidence.sqlite3"))?;
@@ -179,21 +179,16 @@ fn forbidden_oversized_and_quarantined_input_is_never_published() -> TestResult 
             store.status("bad")?,
             Status::Rejected("InvalidEvidence".into())
         );
-        let schedule = case_a::pilot();
-        for (id, index, instant) in [
-            ("bad-report", 1, "2026-03-22T04:32:32.742Z"),
-            ("bad-row", 3, "2026-03-22T07:35:25.002222720Z"),
+        let mut pilot = case_a::pilot().into_iter();
+        let report = pilot.nth(1).ok_or("missing refined report")?;
+        let history = pilot.nth(1).ok_or("missing history")?;
+        for (id, mut item, instant) in [
+            ("bad-report", report, "2026-03-22T04:32:32.742Z"),
+            ("bad-row", history, "2026-03-22T07:35:25.002222720Z"),
         ] {
-            let bytes = std::str::from_utf8(schedule[index].bytes)?
-                .replace(instant, "-0001-01-01T00:00:00Z");
-            store.capture(
-                id,
-                &Delivery {
-                    bytes: bytes.as_bytes(),
-                    ..schedule[index].clone()
-                },
-                Retention::Local,
-            )?;
+            let bytes = std::str::from_utf8(item.bytes)?.replace(instant, "-0001-01-01T00:00:00Z");
+            item.bytes = bytes.as_bytes();
+            store.capture(id, &item, Retention::Local)?;
         }
         delivery.bytes = original;
         store.capture("good", &delivery, Retention::Local)?;
@@ -244,7 +239,7 @@ fn opening_fails_closed_on_ledger_or_catalog_drift_and_newer_schemas() -> TestRe
 
 #[test]
 fn cleanup_failure_does_not_replace_a_returned_error() {
-    let result = with_scratch(|dir| {
+    let result: TestResult = with_scratch(|dir| {
         // Removing the empty test directory now forces cleanup to fail later.
         fs::remove_dir(dir)?;
         Err("original test error".into())

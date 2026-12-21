@@ -13,12 +13,11 @@ fn source(number: u32, version: u32, subject: &str, body: &str) -> Value {
     json!({"circularId":number,"version":version,"subject":subject,"body":body,"format":"text/plain"})
 }
 
-fn import(store: &mut SqliteStore<Circulars>, second: u32, data: Value) -> String {
+fn import(store: &mut SqliteStore<Circulars>, second: u32, data: &Value) -> TestResult<String> {
     store
-        .import_circular(at(second), data.to_string().as_bytes(), None)
-        .unwrap()
+        .import_circular(at(second), data.to_string().as_bytes(), None)?
         .revision
-        .unwrap()
+        .ok_or_else(|| "missing fixture revision".into())
 }
 
 const EVENT: &str = "EP260321a";
@@ -28,28 +27,28 @@ const POSITIVE: &str = "ZTFtest is a candidate.";
 fn a_withdrawal_removes_only_its_exact_support_and_the_pinned_history_survives() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let first = import(&mut store, 1, source(1, 1, EVENT, POSITIVE));
-        import(&mut store, 2, source(2, 1, EVENT, POSITIVE));
+        let first = import(&mut store, 1, &source(1, 1, EVENT, POSITIVE))?;
+        import(&mut store, 2, &source(2, 1, EVENT, POSITIVE))?;
         import(
             &mut store,
             3,
-            source(
+            &source(
                 3,
                 1,
                 EVENT,
                 "We withdraw the candidacy of ZTFtest in GCN 1 version 1.",
             ),
-        );
+        )?;
         let last = import(
             &mut store,
             4,
-            source(
+            &source(
                 4,
                 1,
                 EVENT,
                 "We withdraw the candidacy of ZTFtest in GCN 2 version 1.",
             ),
-        );
+        )?;
         let view = store.assessed_cases(&last, at(4), None)?;
         let changes = &view.assessment.decisions;
         assert_eq!(changes.len(), 4);
@@ -64,8 +63,8 @@ fn a_withdrawal_removes_only_its_exact_support_and_the_pinned_history_survives()
         let reversal = import(
             &mut store,
             5,
-            source(4, 2, EVENT, "The withdrawal was in error."),
-        );
+            &source(4, 2, EVENT, "The withdrawal was in error."),
+        )?;
         let after = store.assessed_cases(&reversal, at(5), None)?.assessment;
         assert!(after.decisions.starts_with(changes));
         assert_eq!(after.decisions[4].state, Supported);
@@ -102,15 +101,15 @@ fn direct_discussion_changes_append_ids_and_effective_links_without_moving_old_c
 {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        import(&mut store, 1, source(1, 1, EVENT, POSITIVE));
-        import(&mut store, 1, source(2, 1, NEIGHBOUR, POSITIVE));
-        let grouped = import(&mut store, 2, discussion(3, 1, EVENT, NEIGHBOUR, "paired"));
+        import(&mut store, 1, &source(1, 1, EVENT, POSITIVE))?;
+        import(&mut store, 1, &source(2, 1, NEIGHBOUR, POSITIVE))?;
+        let grouped = import(&mut store, 2, &discussion(3, 1, EVENT, NEIGHBOUR, "paired"))?;
         import(
             &mut store,
             3,
-            discussion(3, 2, EVENT, NEIGHBOUR, "separate"),
-        );
-        let last = import(&mut store, 4, discussion(3, 3, EVENT, NEIGHBOUR, "paired"));
+            &discussion(3, 2, EVENT, NEIGHBOUR, "separate"),
+        )?;
+        let last = import(&mut store, 4, &discussion(3, 3, EVENT, NEIGHBOUR, "paired"))?;
         let view = store.assessed_cases(&last, at(4), None)?.assessment;
         let events = &view.events;
         assert_eq!(events.len(), 6);
@@ -175,6 +174,8 @@ fn ties_overlap_and_scoped_denials_are_independent_of_simultaneous_receipt_order
         ),
         source(7, 1, EVENT, "Quote: ZTFone is not a candidate."),
     ];
+    let mut later = inputs[0].clone();
+    later["eventId"] = json!("future-alias");
     let mut baseline = None;
     for reverse in [false, true] {
         with_scratch(|dir| {
@@ -182,12 +183,10 @@ fn ties_overlap_and_scoped_denials_are_independent_of_simultaneous_receipt_order
             let mut rev = String::new();
             for i in 0..inputs.len() {
                 let k = if reverse { inputs.len() - 1 - i } else { i };
-                rev = import(&mut store, 2, inputs[k].clone());
+                rev = import(&mut store, 2, &inputs[k])?;
             }
-            import(&mut store, 2, inputs[0].clone());
-            let mut later = inputs[0].clone();
-            later["eventId"] = json!("future-alias");
-            let last = import(&mut store, 3, later);
+            import(&mut store, 2, &inputs[0])?;
+            let last = import(&mut store, 3, &later)?;
             let first = store.assessed_cases(&rev, at(2), None)?.assessment;
             let actual = store.assessed_cases(&last, at(2), None)?.assessment;
             assert_eq!(first, actual);
@@ -228,10 +227,10 @@ fn conflicting_or_unordered_editions_contest_the_pair_until_a_unique_correction(
             for text in [POSITIVE, "ZTFtest is not a candidate."] {
                 let mut claim = source(7, 2, EVENT, text);
                 claim["version"] = version.clone();
-                import(&mut store, 1, claim);
+                import(&mut store, 1, &claim)?;
             }
-            import(&mut store, 2, source(8, 1, EVENT, POSITIVE));
-            let revision = import(&mut store, 3, source(7, 3, EVENT, POSITIVE));
+            import(&mut store, 2, &source(8, 1, EVENT, POSITIVE))?;
+            let revision = import(&mut store, 3, &source(7, 3, EVENT, POSITIVE))?;
             let view = store.assessed_cases(&revision, at(3), None)?.assessment;
             let changes = &view.decisions;
             assert_eq!(changes[0].state, Disputed);
@@ -260,17 +259,17 @@ fn conflicting_or_unordered_editions_contest_the_pair_until_a_unique_correction(
 fn a_newer_conflict_on_another_target_does_not_restore_an_old_pair() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        import(&mut store, 1, source(1, 1, EVENT, POSITIVE));
+        import(&mut store, 1, &source(1, 1, EVENT, POSITIVE))?;
         import(
             &mut store,
             2,
-            source(1, 2, EVENT, "ZTFother is a candidate."),
-        );
+            &source(1, 2, EVENT, "ZTFother is a candidate."),
+        )?;
         let revision = import(
             &mut store,
             3,
-            source(1, 2, EVENT, "ZTFother is not a candidate."),
-        );
+            &source(1, 2, EVENT, "ZTFother is not a candidate."),
+        )?;
         let view = store.assessed_cases(&revision, at(3), None)?.assessment;
         let current = view
             .current
@@ -295,12 +294,12 @@ fn superseding_a_discussion_with_unrelated_text_still_cites_what_split_the_pair(
     for (version, expected) in [(1, vec![0, 1]), (2, vec![1])] {
         with_scratch(|dir| {
             let mut store = SqliteStore::open(dir, Circulars)?;
-            import(&mut store, 1, discussion(3, 1, EVENT, NEIGHBOUR, "paired"));
+            import(&mut store, 1, &discussion(3, 1, EVENT, NEIGHBOUR, "paired"))?;
             let last = import(
                 &mut store,
                 2,
-                source(3, version, "Other", "No further information."),
-            );
+                &source(3, version, "Other", "No further information."),
+            )?;
             let view = store.assessed_cases(&last, at(2), None)?.assessment;
             assert_eq!(view.events[0].closed_by, expected);
             assert_eq!(view.events[0].successors.len(), 2);

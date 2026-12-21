@@ -19,7 +19,10 @@ fn same_bin_and_photometry_do_not_collapse_two_distinct_detections()
     let mut bytes: serde_json::Value = serde_json::from_slice(history.bytes)?;
     let mut other = bytes["rows"][0].clone();
     other["i:candid"] = serde_json::json!("777");
-    bytes["rows"].as_array_mut().unwrap().push(other);
+    bytes["rows"]
+        .as_array_mut()
+        .ok_or("missing history rows")?
+        .push(other);
     let wire = serde_json::to_vec(&bytes)?;
     history.bytes = &wire;
     let cutoff = report.received_at;
@@ -311,7 +314,7 @@ fn named_path_checks_the_full_half_open_bin_and_scoped_history()
     // appears only in a different, incomplete reply.
     let complete_empty =
         br#"{"objectId":"ZTF26aaonmha","completeBinUtc":"2026-03-22T07:35:25Z","rows":[]}"#;
-    let [report, _, history, _] = retried;
+    let [report, _, history, retry] = retried;
     let mut partial: serde_json::Value = serde_json::from_slice(history.bytes)?;
     partial["completeBinUtc"] = serde_json::Value::Null;
     let partial = serde_json::to_vec(&partial)?;
@@ -320,7 +323,8 @@ fn named_path_checks_the_full_half_open_bin_and_scoped_history()
         report,
         Delivery {
             bytes: complete_empty,
-            ..history.clone()
+            received_at: cutoff,
+            ..retry
         },
         Delivery {
             bytes: &partial,
@@ -496,7 +500,7 @@ fn cone_requests_require_a_supported_localization_and_respect_the_exact_radius_c
         let marker = r#""instrument": "FXT""#;
         let (before, fxt) = std::str::from_utf8(source[0].bytes)?
             .split_once(marker)
-            .unwrap();
+            .ok_or("missing FXT marker")?;
         let wire = format!("{before}{marker}{}", fxt.replace(from, to));
         let evidence = snapshot(
             &[Delivery {

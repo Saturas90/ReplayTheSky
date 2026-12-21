@@ -108,7 +108,7 @@ impl SqliteStore<Circulars> {
                     times.insert(&witness.handle, at);
                     at
                 };
-                witnesses.insert(witness.candid.clone(), at);
+                witnesses.insert(witness.candid.as_str(), at);
             }
             let selected = Selected {
                 evaluation: &evaluation,

@@ -137,8 +137,9 @@ fn archive_uses_assumed_exposure_ticks_without_simulating_retrievals() -> TestRe
         assert_eq!(row["observedNs"], ns);
         assert_eq!(row["availableAt"], Value::Null);
         assert_eq!(row["assessment"], "proposed");
-        assert_eq!(row["cutouts"].as_array().unwrap().len(), 3);
-        for slot in row["cutouts"].as_array().unwrap() {
+        let cutouts = row["cutouts"].as_array().unwrap();
+        assert_eq!(cutouts.len(), 3);
+        for slot in cutouts {
             assert!(
                 slot["src"].is_null() && slot["receivedAt"].is_null() && slot["note"].is_string()
             );

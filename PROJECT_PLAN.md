@@ -77,6 +77,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ISSUE-0022 | [Extend the README with the tested map-to-source path](docs/sky-map-and-replay.md#guided-replay), actual credited screenshot and optional recording | READY | P1 | S | 0006, 0019 | B |
 | ISSUE-0023 | [Verify the complete release on clean data](docs/acceptance.md), retain evidence and unresolved limitations | BACKLOG | P1 | S | 0020, 0021, 0022 | B |
 | [ISSUE-0024](docs/issues/ISSUE-0024.md) | Rust maintenance · Remove avoidable clones and make failure handling explicit | DONE | — | M | 0005, 0011 | — |
+| ISSUE-0025 | [Audit Rust ownership and failure handling across the repository](docs/issues/ISSUE-0025/kontext.md) | DONE | P1 | M | 0019, 0024 | B |
 
 A task moves from BACKLOG to READY only when every prerequisite has evidence and required inputs are available. Claim it as IN_PROGRESS, submit it for REVIEW after checks and mark DONE only on acceptance. Return review failures to IN_PROGRESS. Record concrete impediments as BLOCKED, then reassess readiness when resolved. Reopen on invalidated evidence. Never recycle IDs.
 
@@ -100,7 +101,7 @@ With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) coul
 
 The [README](README.md) provides the Rust entry point and case walkthrough. Setup and test guidance are in [UI demo](docs/ui-demo.md#tests).
 
-[ISSUE-0019](docs/issues/ISSUE-0019/kontext.md#stand) passed integrated verification. Next, audit Rust ownership and failure handling separately before ISSUE-0020 recovery.
+[ISSUE-0019](docs/issues/ISSUE-0019/kontext.md#stand) passed integrated verification. [ISSUE-0025](docs/issues/ISSUE-0025/kontext.md#stand) covered all 97 Rust files. Next, verify ISSUE-0020 recovery.
 
 On 2026-12-19 the Rust preview gained local ZTF image trios and the shared UI with rewind and focus corrections. See [UI demo](docs/ui-demo.md) for checks and limits.
 

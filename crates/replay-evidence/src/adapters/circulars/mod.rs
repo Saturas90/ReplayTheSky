@@ -79,7 +79,7 @@ impl Pipeline for Circulars {
     };
 
     fn extract(&self, delivery: &Delivery<'_>) -> std::result::Result<Extraction, Rejection> {
-        let report = decode::decode(delivery, ReportClock::Received)?;
+        let report = decode::decode(&delivery.request, delivery.bytes, ReportClock::Received)?;
         let payload = report.payload().map_err(|_| Rejection::InvalidEvidence)?;
         let mut claims = Vec::with_capacity(report.claims.len());
         for reading in report.claims {
@@ -162,8 +162,8 @@ fn replay_with(
         if !versions.insert((&doc.number, &doc.payload_sha256)) {
             continue;
         }
-        let source =
-            decode::decode(&input.delivery(), clock).map_err(|_| StoreError::InvalidRecord)?;
+        let source = decode::decode(&input.request, &input.bytes, clock)
+            .map_err(|_| StoreError::InvalidRecord)?;
         let availability = if clock == ReportClock::Received {
             Availability::Received(Receipt {
                 received_at: input.received_at,
