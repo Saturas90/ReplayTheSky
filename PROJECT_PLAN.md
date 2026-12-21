@@ -72,7 +72,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ISSUE-0017 | [Reassess alternatives, conflict, withdrawal, split and merge](docs/event-correlation.md#deterministic-evaluation), C07–C18 | DONE | P0 | M | 0013, 0016 | B |
 | ISSUE-0018 | [Search and filter events, review changes since last visit](docs/sky-map-and-replay.md#one-view-at-a-time), UI2 | DONE | P1 | M | 0009, 0017 | B |
 | ISSUE-0019 | [Public, local and archive clocks across all views](docs/event-correlation.md#what-was-knowable), TIME1 with pinned conversions | DONE | P0 | M | 0012, 0015, 0018 | B |
-| ISSUE-0020 | [Restore to a clean store and verify import health](docs/architecture.md#adr-006--operations-and-recovery), DB1 | READY | P1 | M | 0019 | B |
+| ISSUE-0020 | [Restore to a clean store and verify import health](docs/architecture.md#adr-006--operations-and-recovery), DB1 | IN_PROGRESS | P1 | M | 0019 | B |
 | ISSUE-0021 | [Run offline checks and Chromium from a clean CI checkout](docs/acceptance.md#commands) | DONE | P1 | S | 0005 | B |
 | ISSUE-0022 | [Extend the README with the tested map-to-source path](docs/sky-map-and-replay.md#guided-replay), actual credited screenshot and optional recording | READY | P1 | S | 0006, 0019 | B |
 | ISSUE-0023 | [Verify the complete release on clean data](docs/acceptance.md), retain evidence and unresolved limitations | BACKLOG | P1 | S | 0020, 0021, 0022 | B |

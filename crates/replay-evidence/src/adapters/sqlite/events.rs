@@ -63,7 +63,7 @@ fn handle(text: &str, len: usize) -> bool {
 
 // The published report view coalesces repeated deliveries. Bind the visit
 // to every receipt as well, including repetitions with the same payload.
-fn membership(db: &Connection, revision: &str) -> Result<String> {
+pub(super) fn membership(db: &Connection, revision: &str) -> Result<String> {
     let operations: String = db.query_row(
         "SELECT json_group_array(operation ORDER BY operation) FROM members WHERE revision=?",
         [revision],
@@ -279,7 +279,7 @@ impl SqliteStore<Circulars> {
 
     // Both sides use their own receipt clock. A damaged or missing later
     // delivery cannot affect this prefix, even when it repeated older bytes.
-    fn verify_prefix(&self, revision: &str, cutoff: UtcTime) -> Result<()> {
+    pub(super) fn verify_prefix(&self, revision: &str, cutoff: UtcTime) -> Result<()> {
         let changed = self
             .db
             .prepare(
@@ -373,9 +373,7 @@ impl SqliteStore<Circulars> {
         }
     }
 
-    /// Verify the entire pinned publication before using its receipt boundary.
-    /// Explicit earlier cutoffs must instead call events_at directly.
-    pub fn complete_events(&self, revision: &str, filter: &EventFilter) -> Result<EventView> {
+    pub(super) fn complete_cutoff(&self, revision: &str) -> Result<UtcTime> {
         if !handle(revision, 32)
             || !self
                 .db
@@ -404,12 +402,13 @@ impl SqliteStore<Circulars> {
             )
             .optional()?
             .ok_or(StoreError::Unavailable)?;
-        let view = self.events_at(
-            revision,
-            cutoff.parse().map_err(|_| StoreError::InvalidRecord)?,
-            None,
-            filter,
-        )?;
+        cutoff.parse().map_err(|_| StoreError::InvalidRecord)
+    }
+
+    /// Verify the entire pinned publication before using its receipt boundary.
+    /// Explicit earlier cutoffs must instead call events_at directly.
+    pub fn complete_events(&self, revision: &str, filter: &EventFilter) -> Result<EventView> {
+        let view = self.events_at(revision, self.complete_cutoff(revision)?, None, filter)?;
         // Recreate the complete report-only run with its pinned decoder and
         // compare it to the evaluation saved atomically with the membership.
         let evaluation = serde_json::to_value(&view.assessed.view.cases)?.to_string();

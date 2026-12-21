@@ -44,6 +44,8 @@ Assessments retain supporting and opposing evidence, alternatives and reasons fo
 
 For the separate offline Case B reconstruction, run `cargo run --locked --offline --example case_b` from `crates/replay-evidence`. It uses attributed source paraphrases and separately labelled synthetic controls and receipts. It makes no actual network request.
 
+For offline workspace backup and restore, see [Recovery](recovery.md).
+
 ## Optional data
 
 Set `REPLAY_DIR` to the separate local demo data directory, or use `fixtures/ui` for the image-free fixture. The directory contains `replay.json`, optional `sample-markers.json` and a relative `cutouts/` directory. Data is read at startup. The locally ignored `.local/demo/` package used in verification contained six original ZTF PNGs via Fink. Keep local data and private paths out of published material.

@@ -16,6 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::fs::File;
 
 pub(super) use journal::public_capture;
+pub(super) use journal::recovery_intent;
 
 pub(super) fn receipt_profile(mode: Mode) -> Profile {
     match mode {
@@ -30,10 +31,18 @@ pub(super) fn receipt_profile(mode: Mode) -> Profile {
 // Before scripted stores had a separate profile the checked checkpoint
 // already bound every GCN action in the store to a single provider mode.
 pub(super) fn check_profile(db: &Connection, profile: &Profile) -> Result<()> {
-    if Journal::load(db)?.is_some_and(|s| receipt_profile(s.run.mode).mode != profile.mode) {
+    profiled_journal(db, profile).map(|_| ())
+}
+
+fn profiled_journal(db: &Connection, profile: &Profile) -> Result<Option<Journal>> {
+    let journal = Journal::load(db)?;
+    if journal
+        .as_ref()
+        .is_some_and(|s| receipt_profile(s.run.mode).mode != profile.mode)
+    {
         return Err(StoreError::DifferentProfile);
     }
-    Ok(())
+    Ok(journal)
 }
 
 impl SqliteStore<Circulars> {

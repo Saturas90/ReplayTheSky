@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-fn path(dir: &Path, hash: &str) -> Result<PathBuf> {
+pub(super) fn path(dir: &Path, hash: &str) -> Result<PathBuf> {
     if hash.len() != 64
         || !hash.bytes().all(|b| b.is_ascii_hexdigit())
         || !fs::symlink_metadata(dir)?.is_dir()

@@ -23,6 +23,62 @@ fn scalar(db: &Connection, sql: &str) -> rusqlite::Result<i64> {
 }
 
 #[test]
+fn db1_interrupted_recovery_never_exposes_unfinished_output() -> TestResult {
+    if std::env::var(CRASH).as_deref() == Ok("before-recovery-publication") {
+        let root = std::env::current_dir()?;
+        assert_eq!(
+            root.parent()
+                .ok_or("missing scratch parent")?
+                .canonicalize()?,
+            std::env::temp_dir().canonicalize()?
+        );
+        assert!(
+            root.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("replay-db-"))
+        );
+        let generation = root.join("generation");
+        if generation.exists() {
+            recovery::restore(&generation, &root.join("interrupted-restore"))?;
+        } else {
+            recovery::backup(&root.join("source"), &root.join("interrupted-backup"))?;
+        }
+        panic!("child missed the recovery checkpoint");
+    }
+    with_scratch(|dir| {
+        let source = dir.join("source");
+        let mut store = SqliteStore::open(&source, Circulars)?;
+        let pin = store
+            .import_circular(
+                "2026-03-22T01:00:00Z".parse()?,
+                br#"{"circularId":42}"#,
+                None,
+            )?
+            .revision
+            .ok_or("missing pin")?;
+        drop(store);
+        let interrupt = || -> TestResult {
+            let child = Command::new(std::env::current_exe()?)
+                .args(["--exact", "adapters::sqlite::tests::db1_interrupted_recovery_never_exposes_unfinished_output"])
+                .current_dir(dir)
+                .env(CRASH, "before-recovery-publication")
+                .output()?;
+            assert_eq!(child.status.code(), Some(67), "{child:?}");
+            Ok(())
+        };
+        interrupt()?;
+        let generation = dir.join("generation");
+        assert!(recovery::restore(&dir.join("interrupted-backup"), &dir.join("unusable")).is_err());
+        recovery::backup(&source, &generation)?;
+        interrupt()?;
+        assert!(!dir.join("interrupted-restore/workspace").exists());
+        recovery::restore(&generation, &dir.join("retry"))?;
+        let retry = SqliteStore::open(dir.join("retry/workspace"), Circulars)?;
+        assert_eq!(retry.latest()?, Some(pin));
+        Ok(())
+    })
+}
+
+#[test]
 fn db1_interrupted_import() -> TestResult {
     let schedule = case_a::pilot();
     if std::env::var_os(CRASH).is_some() {
@@ -453,6 +509,7 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
     }
     for stage in [
         "gcn-first-file",
+        "after-capture",
         "before-switch",
         "gcn-before-record",
         "gcn-after-published",
@@ -494,6 +551,18 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
                 };
                 let initial = read(&store)?;
                 assert_eq!(initial.assessed.view.cases.reports.len(), 1);
+                with_scratch(|target| {
+                    let generation = target.join("generation");
+                    let copy = target.join("copy");
+                    recovery::backup(dir, &generation)?;
+                    recovery::restore(&generation, &copy)?;
+                    let restored = SqliteStore::open(copy.join("workspace"), Circulars)?;
+                    assert_eq!(
+                        serde_json::to_value(read(&restored)?)?,
+                        serde_json::to_value(&initial)?
+                    );
+                    Ok(())
+                })?;
                 let bytes = br#"{"circularId":732,"version":1}"#;
                 let path = dir.join("blobs").join(digest(bytes));
                 fs::remove_file(&path)?;
@@ -534,6 +603,58 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
                     .pending_count,
                 1
             );
+            if matches!(stage, "gcn-first-file" | "after-capture") {
+                with_scratch(|target| {
+                    let generation = target.join("generation");
+                    let copy = target.join("restored");
+                    recovery::backup(dir, &generation)?;
+                    recovery::restore(&generation, &copy)?;
+                    if stage == "after-capture" {
+                        let workspace = copy.join("workspace");
+                        let path = workspace.join("evidence.sqlite3");
+                        let intact = fs::read(&path)?;
+                        for (i, damage) in [
+                            "UPDATE receipts SET received_at='2026-03-22T00:00:00.000000000Z' WHERE state='captured'",
+                            r#"UPDATE receipts SET request='{"circular":"733"}' WHERE state='captured'"#,
+                            "UPDATE receipts SET sha256=(SELECT sha256 FROM receipts WHERE state='published') WHERE state='captured'",
+                        ].iter().enumerate() {
+                            assert_eq!(Connection::open(&path)?.execute(damage, [])?, 1);
+                            let bad = target.join(format!("conflict-{i}"));
+                            assert!(recovery::backup(&workspace, &bad).is_err(), "{damage}");
+                            assert!(!bad.join("snapshot").exists());
+                            fs::write(&path, &intact)?;
+                        }
+                    }
+                    let mut restored = SqliteStore::open(copy.join("workspace"), Circulars)?;
+                    let resumed = restored.import_gcn(gcn::Action::Resume, &mut provider(at))?;
+                    assert_eq!(resumed.run.progress, gcn::Progress::Complete);
+                    assert_eq!(resumed.run.attempts[0].received_at, at);
+                    assert_eq!(restored.published_run(&pin)?, expected);
+                    // The same missing blob can predate the first receipt,
+                    // or be lost after capture but before any extraction.
+                    let lost = target.join("lost");
+                    recovery::restore(&generation, &lost)?;
+                    let workspace = lost.join("workspace");
+                    let bytes = br#"{"circularId":732,"version":1}"#;
+                    let file = workspace.join("blobs").join(digest(bytes));
+                    fs::remove_file(&file)?;
+                    if stage == "gcn-first-file" {
+                        recovery::backup(&workspace, &target.join("intent"))?;
+                    } else {
+                        let mut missing = SqliteStore::open(&workspace, Circulars)?;
+                        missing
+                            .import_gcn(gcn::Action::Resume, &mut Provider { at, offline: true })?;
+                        drop(missing);
+                        assert!(recovery::backup(&workspace, &target.join("demoted")).is_err());
+                        fs::write(file, bytes)?;
+                        recovery::backup(&workspace, &target.join("repaired"))?;
+                        let db = Connection::open(workspace.join("evidence.sqlite3"))?;
+                        assert_eq!(db.execute("UPDATE receipts SET received_at='2026-03-22T00:00:00.000000000Z' WHERE state='staging'", [])?, 1);
+                        assert!(recovery::backup(&workspace, &target.join("wrong-time")).is_err());
+                    }
+                    Ok(())
+                })?;
+            }
             if stage == "before-switch" {
                 store.resume()?;
             }

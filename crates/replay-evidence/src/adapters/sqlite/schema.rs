@@ -3,7 +3,7 @@ use crate::app::{Profile, Result, StoreError};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use std::path::Path;
 
-const MIGRATIONS: [&str; 4] = [
+pub(super) const MIGRATIONS: [&str; 4] = [
     include_str!("001-capture.sql"),
     include_str!("002-publication.sql"),
     include_str!("003-gcn.sql"),

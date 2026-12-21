@@ -460,6 +460,54 @@ fn a_repeated_wrapper_cannot_replace_the_first_public_capture_on_a_damaged_pin()
         let reports = read(repeated, Public)?.assessed.view.cases.reports;
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].available_by(), first);
+        with_scratch(|target| {
+            use replay_evidence::adapters::sqlite::recovery::{backup, restore};
+            let generation = target.join("generation");
+            let copy = target.join("copy");
+            backup(dir, &generation)?;
+            restore(&generation, &copy)?;
+            let workspace = copy.join("workspace");
+            let mut restored = SqliteStore::open(&workspace, Circulars)?;
+            let mut offline = script(repeated, |_| panic!("unexpected fetch during resume"));
+            offline.mode = Mode::Live;
+            let resumed = restored.import_gcn(Action::Resume, &mut offline)?;
+            assert_eq!(resumed.run.id, again.run.id);
+            assert_eq!(
+                restored
+                    .events_on(&revision, repeated, Public, None, &EventFilter::default())?
+                    .assessed
+                    .view
+                    .cases
+                    .reports,
+                reports
+            );
+            drop(restored);
+            let path = workspace.join("evidence.sqlite3");
+            let intact = std::fs::read(&path)?;
+            for (i, damage) in [
+                "DELETE FROM gcn_attempts",
+                "UPDATE gcn_attempts SET scope='other' WHERE serial=1",
+                "UPDATE gcn_attempts SET run=(SELECT run FROM gcn_attempts WHERE serial=2) WHERE serial=1",
+                "UPDATE gcn_runs SET data=CAST(json_set(CAST(data AS TEXT),'$.attempts',json('[]')) AS BLOB)",
+                "DELETE FROM gcn_attempts WHERE serial=3;
+                 UPDATE gcn_runs SET data=CAST(json_set(CAST(data AS TEXT),'$.attempts',json('[]')) AS BLOB)
+                 WHERE id=(SELECT json_extract(CAST(data AS TEXT),'$.run.id') FROM gcn_checkpoint)",
+            ].iter().enumerate() {
+                Connection::open(&path)?.execute_batch(damage)?;
+                let bad = target.join(format!("bad-gcn-{i}"));
+                assert!(backup(&workspace, &bad).is_err(), "{damage}");
+                assert!(!bad.join("snapshot").exists());
+                std::fs::write(&path, &intact)?;
+            }
+            let attempt = &again.run.attempts[0];
+            let legacy = serde_json::to_vec(&(attempt, None::<Validator>))?;
+            assert_eq!(
+                replace_attempts(&Connection::open(&path)?, &attempt.handle, &legacy)?,
+                1
+            );
+            backup(&workspace, &target.join("legacy"))?;
+            Ok(())
+        })?;
         let db = Connection::open(dir.join("evidence.sqlite3"))?;
         // Either clock can sort the damaged capture behind the intact repeat.
         for table in ["report_origins", "receipts"] {
@@ -573,6 +621,21 @@ fn a_repeated_fetch_after_restart_does_not_change_membership() -> TestResult {
             &mut script(at, |_| panic!("restarted finished work")),
         )?;
         assert_eq!(completed.run.id, again.run.id);
+        with_scratch(|target| {
+            use replay_evidence::adapters::sqlite::recovery::{backup, restore};
+            let generation = target.join("generation");
+            let copy = target.join("copy");
+            backup(dir, &generation)?;
+            restore(&generation, &copy)?;
+            let workspace = copy.join("workspace");
+            // Both operations have exactly the same clocks. The two
+            // independent run records still order the owner before the repeat.
+            Connection::open(workspace.join("evidence.sqlite3"))?.execute_batch(
+                "UPDATE gcn_attempts SET serial=-serial; UPDATE gcn_attempts SET serial=3+serial",
+            )?;
+            assert!(backup(&workspace, &target.join("reordered")).is_err());
+            Ok(())
+        })?;
         Connection::open(dir.join("evidence.sqlite3"))?.execute(
             "UPDATE gcn_runs SET data=CAST(json_set(CAST(data AS TEXT),'$.mode','live') AS BLOB)",
             [],
@@ -1027,6 +1090,12 @@ fn losing_an_extracted_correction_keeps_its_edition_and_predecessors_reachable()
             .revision
             .ok_or("no revision with the two older editions")?;
         assert_eq!(store.read(&pin, last)?.len(), 3);
+        with_scratch(|target| {
+            let generation = target.join("lost-correction");
+            assert!(replay_evidence::adapters::sqlite::recovery::backup(dir, &generation).is_err());
+            assert!(!generation.join("snapshot").exists());
+            Ok(())
+        })?;
 
         let done = store.import_gcn(
             Action::Resume,
@@ -1039,6 +1108,10 @@ fn losing_an_extracted_correction_keeps_its_edition_and_predecessors_reachable()
         assert_eq!(done.pending_count, 0);
         let head = done.run.revision.ok_or("no restored revision")?;
         assert_eq!(store.read(&head, last)?.len(), 4);
+        with_scratch(|target| {
+            replay_evidence::adapters::sqlite::recovery::backup(dir, &target.join("repaired"))?;
+            Ok(())
+        })?;
         assert!(
             store
                 .read(&head, later)?
@@ -1404,6 +1477,21 @@ fn provider_cooldown_and_retry_limits_survive_restart() -> TestResult {
         )?;
         assert_eq!(stopped.run.progress, Progress::Stopped);
         let later = stopped.retry_at.ok_or("missing final cooldown")?;
+        with_scratch(|target| {
+            use replay_evidence::adapters::sqlite::recovery::{backup, restore};
+            let generation = target.join("generation");
+            let copy = target.join("copy");
+            backup(dir, &generation)?;
+            restore(&generation, &copy)?;
+            let workspace = copy.join("workspace");
+            let db = Connection::open(workspace.join("evidence.sqlite3"))?;
+            assert_eq!(
+                db.execute("UPDATE gcn_attempts SET serial=4 WHERE serial=1", [])?,
+                1
+            );
+            assert!(backup(&workspace, &target.join("broken-retry")).is_err());
+            Ok(())
+        })?;
         let held = store.import_gcn(
             Action::Resume,
             &mut script(later, |_| panic!("exceeded retry limit")),

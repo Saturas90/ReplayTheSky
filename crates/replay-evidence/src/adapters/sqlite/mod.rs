@@ -5,6 +5,7 @@ pub use events::{EventView, Visit};
 mod facts;
 mod files;
 mod gcn;
+pub mod recovery;
 mod schema;
 mod sync;
 pub use sync::{Assessed, Fink, LookupPin};

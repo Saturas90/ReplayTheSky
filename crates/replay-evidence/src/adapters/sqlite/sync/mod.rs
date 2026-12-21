@@ -21,7 +21,8 @@ use std::fs::File;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const PROFILE: Profile = Profile {
+pub(super) const MIGRATIONS: [&str; 1] = [include_str!("001-fink.sql")];
+pub(super) const PROFILE: Profile = Profile {
     extractor: "fink-ztf-rest-1",
     rule: "point-1",
     parameters: r#"{"provider":"Fink","namespace":"ZTF","representation":"v1-json-1"}"#,
@@ -79,13 +80,7 @@ impl SqliteStore<Circulars> {
             .optional()?
             .ok_or(StoreError::UnknownRevision)?;
         let root = self.dir.parent().ok_or(StoreError::Filesystem)?;
-        let connect = || {
-            open(
-                &root.join("fink.sqlite3"),
-                &PROFILE,
-                &[include_str!("001-fink.sql")],
-            )
-        };
+        let connect = || open(&root.join("fink.sqlite3"), &PROFILE, &MIGRATIONS);
         // Check publication metadata before any report bytes, query plan
         // or sealed lookup content. Verification still follows this gate.
         let eligible = if let Some((handle, at)) = visible {
@@ -141,6 +136,66 @@ impl SqliteStore<Circulars> {
             view,
         ))
     }
+}
+
+// Validate the link to the report database as well as the sealed capture
+// and publication index for every saved handle. A failed/restricted reply
+// can have a digest without retaining any bytes. An unpublished page can
+// already own its file.
+pub(super) fn recovery_blobs(
+    store: &SqliteStore<Circulars>,
+    db: &Connection,
+    mut retain: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
+    if db.prepare(
+        "WITH ranked AS (
+            SELECT revision,report,synthetic,handle,
+                row_number() OVER (PARTITION BY revision,report,synthetic
+                                   ORDER BY received_at DESC,position DESC) AS rank
+            FROM events JOIN publications USING(handle)
+         ), expected AS (SELECT revision,report,synthetic,handle FROM ranked WHERE rank=1)
+         SELECT 1 WHERE EXISTS(SELECT * FROM expected EXCEPT SELECT * FROM heads)
+                      OR EXISTS(SELECT * FROM heads EXCEPT SELECT * FROM expected)
+                      OR EXISTS(SELECT 1 FROM events e WHERE NOT EXISTS(
+                          SELECT 1 FROM publications p WHERE p.handle=coalesce(e.parent,e.handle)))",
+    )?.exists([])? {
+        return Err(StoreError::Unavailable);
+    }
+    let mut keys = db.prepare(
+        "SELECT synthetic,candid FROM detections JOIN events USING(handle)
+         UNION SELECT synthetic,candid FROM variants
+         UNION SELECT synthetic,candid FROM variant_sets",
+    )?;
+    let mut keys = keys.query([])?;
+    while let Some(row) = keys.next()? {
+        Fink::check_variant_set(db, row.get(0)?, &row.get::<_, String>(1)?)?;
+    }
+    let mut scopes = db.prepare("SELECT DISTINCT revision,report,synthetic FROM events")?;
+    let mut handles =
+        db.prepare("SELECT handle FROM events WHERE revision=? AND report=? AND synthetic=?")?;
+    let mut rows = scopes.query([])?;
+    while let Some(scope) = rows.next()? {
+        let pin: String = scope.get(0)?;
+        let report: String = scope.get(1)?;
+        let synthetic: bool = scope.get(2)?;
+        let mode = if synthetic {
+            Mode::Synthetic
+        } else {
+            Mode::Live
+        };
+        let (journal, _) = store.open_fink(&pin, &report, mode, schema::existing, None)?;
+        let mut events = handles.query(params![pin, report, synthetic])?;
+        while let Some(row) = events.next()? {
+            let event = journal.load(&row.get::<_, String>(0)?)?;
+            if event.capture.is_some() {
+                let capture = event.data()?;
+                if capture.reply.is_ok() {
+                    retain(capture.sha256.ok_or(StoreError::InvalidRecord)?)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Fink {

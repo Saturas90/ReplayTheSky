@@ -108,6 +108,153 @@ fn page(text: &str) -> Reply {
 }
 
 #[test]
+fn db1_restore_replays_report_pins_and_saved_lookups_before_reimport() -> TestResult {
+    use replay_evidence::app::Repository;
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::Path, process::Command};
+
+    with_scratch(|dir| {
+        let source = dir.join("private-source");
+        let generation = dir.join("private-backup");
+        let destination = dir.join("private-restore");
+        let mut store = SqliteStore::open(&source, Circulars)?;
+        let (first, report) = selected(&mut store, NAMED)?;
+        let early = at("04:35:00");
+        let later = at("09:00:00");
+        let original = store.cases(&first, early)?;
+        assert!(original.reports[0].claims.iter().any(|c| {
+            let p = &c.passage;
+            p.field == "body" && p.text.contains("ZTFtest") && NAMED[p.start..p.end] == p.text
+        }));
+        store.acknowledge_events(&first)?;
+        let mut sync = store.fink(&first, &report, Mode::Synthetic)?;
+        let saved = sync.refresh(&mut Script::new(
+            "08:00:00",
+            [controlled(FIRST, PageState::Last)],
+        ))?;
+        assert_eq!(saved.evaluation["attachments"][0]["state"], "attached");
+        let private = b"reference only";
+        let gap = sync.refresh(&mut Script::new(
+            "08:10:00",
+            [Reply::ReferenceOnly(private.to_vec())],
+        ))?;
+        drop(sync);
+        let second = br#"{"circularId":44076,"version":1,"body":"An independent report."}"#;
+        let head = store
+            .import_circular(later, second, None)?
+            .revision
+            .ok_or("missing head")?;
+        let current = store.cases(&head, later)?;
+        let view = serde_json::to_value(store.latest_events(&Default::default())?)?;
+        let run = store.published_run(&head)?;
+        drop(store);
+
+        let run_cli = |action: &str, from: &Path, to: &Path, success: bool| -> TestResult {
+            let output = Command::new(env!("CARGO_BIN_EXE_recovery"))
+                .arg(action)
+                .arg(from)
+                .arg(to)
+                .output()?;
+            assert_eq!(output.status.success(), success, "{output:?}");
+            for bytes in [&output.stdout, &output.stderr] {
+                let message = String::from_utf8_lossy(bytes);
+                assert!(!message.contains("private-") && !message.contains(NAMED));
+            }
+            Ok(())
+        };
+        let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        fs::write(source.join("blobs").join(digest(private)), private)?;
+        let page_hash = digest(row(FIRST).as_bytes());
+        let before = fs::read(source.join("evidence.sqlite3"))?;
+        fs::write(source.join("fink.lock"), b"private lock contents")?;
+        run_cli("backup", &source, &generation, true)?;
+        let snapshot = generation.join("snapshot");
+        let manifest = fs::read(snapshot.join("manifest.json"))?;
+        let inventory: serde_json::Value = serde_json::from_slice(&manifest)?;
+        assert_eq!(inventory["revision"], head);
+        assert_eq!(
+            inventory["fink"]["sha256"],
+            digest(&fs::read(snapshot.join("fink.sqlite3"))?)
+        );
+        assert!(!snapshot.join("blobs").join(digest(private)).exists());
+        run_cli("backup", &source, &generation, false)?;
+        run_cli("restore", &generation, &destination, true)?;
+        let workspace = destination.join("workspace");
+        let mut restored = SqliteStore::open(&workspace, Circulars)?;
+        assert_eq!(restored.resume()?.as_ref(), Some(&head));
+        assert_eq!(restored.cases(&first, early)?, original);
+        assert_eq!(restored.cases(&first, later)?.reports, original.reports);
+        assert_eq!(restored.cases(&head, early)?, original);
+        assert_eq!(restored.cases(&head, later)?, current);
+        assert_eq!(restored.published_run(&head)?, run);
+        assert_eq!(
+            serde_json::to_value(restored.latest_events(&Default::default())?)?,
+            view
+        );
+        for expected in [saved, gap] {
+            let actual =
+                restored.saved_fink(&first, &report, Mode::Synthetic, Some(&expected.handle))?;
+            assert_eq!(
+                serde_json::to_value(actual)?,
+                serde_json::to_value(expected)?
+            );
+        }
+        let next = restored
+            .import_circular(later, second, None)?
+            .revision
+            .ok_or("repeat failed")?;
+        assert_ne!(next, head);
+        assert_eq!(restored.cases(&next, later)?, current);
+        assert_eq!(restored.published_run(&next)?, run);
+        assert_eq!(fs::read(source.join("evidence.sqlite3"))?, before);
+        assert_eq!(fs::read(snapshot.join("manifest.json"))?, manifest);
+        assert_eq!(
+            fs::read(workspace.join("blobs").join(&page_hash))?,
+            row(FIRST).as_bytes()
+        );
+        drop(restored);
+        fs::remove_file(workspace.join("fink.sqlite3"))?;
+        let lost = dir.join("lost-after-restore");
+        run_cli("backup", &workspace, &lost, false)?;
+        assert!(!lost.join("snapshot").exists());
+        assert!(fs::read(workspace.join("fink.lock"))?.is_empty());
+        assert!(!snapshot.join("fink.lock").exists());
+        let journal = source.join("fink.sqlite3");
+        let original_db = fs::read(&journal)?;
+        for (i, damage) in [
+            "UPDATE profile SET mode='other'",
+            "DELETE FROM heads",
+            "UPDATE events SET capture='{}' WHERE capture IS NOT NULL",
+        ]
+        .iter()
+        .enumerate()
+        {
+            Connection::open(&journal)?.execute_batch(damage)?;
+            let target = dir.join(format!("conflict-{i}"));
+            run_cli("backup", &source, &target, false)?;
+            assert!(!target.join("snapshot").exists());
+            fs::write(&journal, &original_db)?;
+        }
+        fs::remove_file(&journal)?;
+        let missing = dir.join("missing-journal");
+        run_cli("backup", &source, &missing, false)?;
+        assert!(!missing.join("snapshot").exists());
+        fs::write(&journal, original_db)?;
+        // The latest lookup has no local page. Its predecessor still needs one.
+        fs::remove_file(source.join("blobs").join(&page_hash))?;
+        run_cli("backup", &source, &dir.join("incomplete"), false)?;
+        fs::remove_file(snapshot.join("fink.sqlite3"))?;
+        run_cli(
+            "restore",
+            &generation,
+            &dir.join("incomplete-restore"),
+            false,
+        )?;
+        Ok(())
+    })
+}
+
+#[test]
 fn a_reply_crossing_table_expiry_is_retained_without_a_strict_publication() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
@@ -339,6 +486,18 @@ fn pending_capture_survives_publication_failure_without_another_request() -> Tes
         db.execute_batch("DROP TRIGGER stop")?;
         drop(db);
         drop(sync);
+        with_scratch(|target| {
+            use replay_evidence::adapters::sqlite::recovery::{backup, restore};
+            let generation = target.join("generation");
+            let copy = target.join("restored");
+            backup(dir, &generation)?;
+            restore(&generation, &copy)?;
+            let restored = SqliteStore::open(copy.join("workspace"), Circulars)?;
+            let mut pending = restored.fink(&revision, &report, Mode::Synthetic)?;
+            let result = pending.retry(&initial.handle, &mut Script::new("08:00:00", []))?;
+            assert_eq!(result.evaluation["attachments"][0]["state"], "attached");
+            Ok(())
+        })?;
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let interim = sync.refresh(&mut Script::new("09:00:00", [page(&row(FIRST))]))?;
         let done = sync.retry(&initial.handle, &mut script)?;
@@ -484,6 +643,26 @@ fn damaged_evidence_and_schema_drift_are_unavailable_while_circulars_stay_readab
         let mut sync = store.fink(&revision, &report, Mode::Synthetic)?;
         let first = sync.refresh(&mut Script::new("08:00:00", [page("[]")]))?;
         let next = sync.refresh(&mut Script::new("08:10:00", [page(&row(FIRST))]))?;
+        with_scratch(|target| {
+            use replay_evidence::adapters::sqlite::recovery::{backup, restore};
+            let generation = target.join("good");
+            backup(dir, &generation)?;
+            for (i, damage) in [
+                "DELETE FROM variants",
+                "DELETE FROM variants; DELETE FROM variant_sets",
+                "INSERT INTO variants SELECT 0,candid,science,received_at,handle,row_number FROM variants",
+                "INSERT INTO variant_sets VALUES(0,'999',printf('%064d',0))",
+            ].iter().enumerate() {
+                let fresh = target.join(format!("copy-{i}"));
+                restore(&generation, &fresh)?;
+                let copy = fresh.join("workspace");
+                Connection::open(copy.join("fink.sqlite3"))?.execute_batch(damage)?;
+                let bad = target.join(format!("invalid-{i}"));
+                assert!(backup(&copy, &bad).is_err(), "{damage}");
+                assert!(!bad.join("snapshot").exists());
+            }
+            Ok(())
+        })?;
         let path = dir
             .join("blobs")
             .join(next.attempts[0].sha256.as_ref().unwrap());

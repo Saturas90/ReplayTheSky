@@ -2,6 +2,17 @@ use super::{digest, timestamp};
 use crate::app::{CandidateEdge, Document, Extraction, Input, Result, StoreError};
 use rusqlite::{Connection, OptionalExtension, params};
 
+pub(super) fn edition<'a>(
+    token: Option<&'a str>,
+    edited: Option<&'a str>,
+) -> (&'static str, &'a str) {
+    match (token, edited) {
+        (Some(token), _) => ("token", token),
+        (None, Some(edit)) => ("edit", edit),
+        (None, None) => ("unordered", ""),
+    }
+}
+
 fn document(db: &Connection, input: &Input, report: Document) -> Result<()> {
     if report.number.is_empty()
         || !report.number.bytes().all(|b| b.is_ascii_digit())
@@ -25,13 +36,7 @@ fn document(db: &Connection, input: &Input, report: Document) -> Result<()> {
     )?;
     let published = report.published_at.map(timestamp).transpose()?;
     let edited = report.edited_at.map(timestamp).transpose()?;
-    let (kind, identity) = if let Some(token) = report.version.as_deref() {
-        ("token", token)
-    } else if let Some(edit) = edited.as_deref() {
-        ("edit", edit)
-    } else {
-        ("unordered", "")
-    };
+    let (kind, identity) = edition(report.version.as_deref(), edited.as_deref());
     let hash = digest(&report.payload);
     let inserted = db.execute(
         "INSERT INTO versions(document,identity_kind,identity,payload_sha256,published_at,edited_at)

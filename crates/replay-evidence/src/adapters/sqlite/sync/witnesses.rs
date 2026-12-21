@@ -16,8 +16,8 @@ impl Fink {
     // Stream distinct scientific variants only. Never scan revalidations
     // or decode old bodies to establish a negative lookup. Bind the fields
     // used to select a witness, including its original request scope.
-    fn variant_set(&self, candid: &str) -> Result<Option<String>> {
-        let mut statement = self.db.prepare(
+    fn variant_set(db: &Connection, synthetic: bool, candid: &str) -> Result<Option<String>> {
+        let mut statement = db.prepare(
             "SELECT json_array(v.synthetic,v.candid,v.science,v.received_at,v.handle,v.row_number,
                      e.synthetic,e.received_at,e.refresh,e.revision,e.report,e.seal,
                      d.object_id,d.candid,p.serial,p.seal)
@@ -26,7 +26,7 @@ impl Fink {
              LEFT JOIN publications p ON p.handle=v.handle
              WHERE v.synthetic=? AND v.candid=? ORDER BY v.science",
         )?;
-        let mut records = statement.query(params![self.mode == Mode::Synthetic, candid])?;
+        let mut records = statement.query(params![synthetic, candid])?;
         let mut hash = Sha256::new();
         let mut any = false;
         while let Some(record) = records.next()? {
@@ -37,21 +37,20 @@ impl Fink {
         Ok(any.then(|| format!("{:x}", hash.finalize())))
     }
 
-    fn check_variant_set(&self, candid: &str) -> Result<()> {
-        let key = params![self.mode == Mode::Synthetic, candid];
-        let expected: Option<String> = self
-            .db
+    pub(super) fn check_variant_set(db: &Connection, synthetic: bool, candid: &str) -> Result<()> {
+        let key = params![synthetic, candid];
+        let expected: Option<String> = db
             .query_row(
                 "SELECT seal FROM variant_sets WHERE synthetic=? AND candid=?",
                 key,
                 |row| row.get(0),
             )
             .optional()?;
-        if self.variant_set(candid)? != expected {
+        if Self::variant_set(db, synthetic, candid)? != expected {
             return Err(StoreError::Unavailable);
         }
         // A missing set and missing seal can only describe a new key.
-        if expected.is_none() && self.db.prepare(
+        if expected.is_none() && db.prepare(
             "SELECT 1 FROM detections JOIN events USING(handle) WHERE synthetic=? AND candid=?",
         )?.exists(key)? {
             return Err(StoreError::Unavailable);
@@ -60,7 +59,8 @@ impl Fink {
     }
 
     pub(super) fn seal_variant_set(&self, candid: &str) -> Result<()> {
-        let seal = self.variant_set(candid)?.ok_or(StoreError::Unavailable)?;
+        let seal = Self::variant_set(&self.db, self.mode == Mode::Synthetic, candid)?
+            .ok_or(StoreError::Unavailable)?;
         self.db.execute(
             "INSERT INTO variant_sets VALUES(?,?,?)
              ON CONFLICT(synthetic,candid) DO UPDATE SET seal=excluded.seal",
@@ -79,7 +79,7 @@ impl Fink {
         )?;
         let mut witnesses = vec![];
         for (candid, row) in current(run) {
-            self.check_variant_set(candid)?;
+            Self::check_variant_set(&self.db, self.mode == Mode::Synthetic, candid)?;
             let science = digest(&serde_json::to_vec(&row.science())?);
             let earlier = lookup
                 .query_row(

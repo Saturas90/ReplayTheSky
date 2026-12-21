@@ -41,6 +41,134 @@ fn checked((data, hash): (Vec<u8>, String)) -> Result<Vec<u8>> {
 #[derive(Deserialize)]
 struct StoredAttempt(Attempt, Option<Validator>, #[serde(default)] Option<Mode>);
 
+// A GCN operation can own a receipt before extraction. A later repeat
+// may reuse that receipt, but must never supply its request or clock.
+fn recorded_capture(
+    db: &Connection,
+    handle: &str,
+    job: &CircularRequest,
+    received_at: UtcTime,
+    hash: &str,
+) -> Result<bool> {
+    let receipt = db
+        .query_row(
+            "SELECT request, provider='GCN' AND retention='local' AND received_at=? AND sha256=?
+         FROM receipts WHERE operation=?",
+            params![timestamp(received_at)?, hash, handle],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
+        )
+        .optional()?;
+    let Some((request, matches)) = receipt else {
+        return Ok(false);
+    };
+    if !matches
+        || !matches!(serde_json::from_str(&request)?, Evidence::Circular(id) if id == job.number())
+    {
+        return Err(StoreError::Unavailable);
+    }
+    Ok(true)
+}
+
+// Archive pages and rejected replies also have hashes. Only the checkpoint
+// can own a local file before the corresponding receipt has been inserted.
+pub(in crate::adapters::sqlite) fn recovery_intent(
+    db: &Connection,
+    profile: &Profile,
+) -> Result<Option<(String, bool)>> {
+    let Some(state) = profiled_journal(db, profile)? else {
+        return Ok(None);
+    };
+    // Each run and its attempts commit together. The checkpoint witnesses
+    // the current run independently. A capture before record() belongs to
+    // neither list of attempts yet, even if its publication already exists.
+    // The single writer inserts each run before its attempts, then updates
+    // that same row in place. Its insertion order breaks clock ties without
+    // relying on the serial whose order previous() will use on restart.
+    let mut runs = db.prepare("SELECT id,data,revision FROM gcn_runs ORDER BY rowid")?;
+    let mut attempts = db.prepare(
+        "SELECT a.run,a.data,a.sha256,a.scope,a.receipt,r.sha256,a.serial FROM gcn_attempts a
+         LEFT JOIN receipts r ON r.operation=a.receipt ORDER BY a.serial",
+    )?;
+    let mut rows = runs.query([])?;
+    let mut entries = attempts.query([])?;
+    let mut witnessed = false;
+    let mut next_serial = 1_i64;
+    let mut last = None;
+    while let Some(row) = rows.next()? {
+        let run: Run = serde_json::from_slice(&row.get::<_, Vec<u8>>(1)?)?;
+        if run.id != row.get::<_, String>(0)?
+            || run.revision != row.get::<_, Option<String>>(2)?
+            || run.mode != state.run.mode
+            || last.is_some_and(|at| run.started_at < at)
+            || witnessed
+        {
+            return Err(StoreError::Unavailable);
+        }
+        if run.id == state.run.id {
+            witnessed = serde_json::to_vec(&run)? == serde_json::to_vec(&state.run)?;
+        }
+        let mut previous = run.started_at;
+        for expected in &run.attempts {
+            let entry = entries.next()?.ok_or(StoreError::Unavailable)?;
+            let StoredAttempt(attempt, validator, mode) =
+                serde_json::from_slice(&checked((entry.get(1)?, entry.get(2)?))?)?;
+            if entry.get::<_, i64>(6)? != next_serial
+                || entry.get::<_, String>(0)? != run.id
+                || mode.is_some_and(|mode| mode != run.mode)
+                || serde_json::to_vec(&attempt)? != serde_json::to_vec(expected)?
+                || entry.get::<_, String>(3)? != archive::request_url(&attempt.request)
+                || validator.is_some_and(|v| !v.valid())
+                || attempt.requested_at < previous
+                || attempt.received_at < attempt.requested_at
+            {
+                return Err(StoreError::Unavailable);
+            }
+            next_serial += 1;
+            previous = attempt.received_at;
+            let receipt = match attempt.outcome {
+                Outcome::Published { receipt, .. } => Some(receipt),
+                Outcome::Pending { receipt } => receipt,
+                _ => None,
+            };
+            if receipt != entry.get::<_, Option<String>>(4)?
+                || (receipt.is_some() && attempt.sha256 != entry.get::<_, Option<String>>(5)?)
+            {
+                return Err(StoreError::Unavailable);
+            }
+            if receipt.as_deref() == Some(&attempt.handle) {
+                let Request::Circular(job) = &attempt.request else {
+                    return Err(StoreError::Unavailable);
+                };
+                let hash = attempt.sha256.as_deref().ok_or(StoreError::Unavailable)?;
+                if !recorded_capture(db, &attempt.handle, job, attempt.received_at, hash)? {
+                    return Err(StoreError::Unavailable);
+                }
+            }
+        }
+        last = Some(previous);
+    }
+    if !witnessed || entries.next()?.is_some() {
+        return Err(StoreError::Unavailable);
+    }
+    let Some(capture) = state.captured else {
+        return Ok(None);
+    };
+    if last.is_some_and(|at| capture.requested_at < at)
+        || capture.received_at < capture.requested_at
+    {
+        return Err(StoreError::Unavailable);
+    }
+    let recorded = recorded_capture(
+        db,
+        &capture.handle,
+        &capture.request,
+        capture.received_at,
+        &capture.hash,
+    )?;
+    // The first file publication always precedes the GCN receipt.
+    Ok(Some((capture.hash, !recorded)))
+}
+
 /// Only the exact successful operation can authenticate this member. A later
 /// validation of identical bytes is outside the pinned publication.
 pub(in crate::adapters::sqlite) fn public_capture(
