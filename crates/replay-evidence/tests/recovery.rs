@@ -137,7 +137,9 @@ fn a_damaged_generation_cannot_publish_a_workspace_or_replace_an_earlier_copy() 
             hash(&fs::read(snapshot.join("evidence.sqlite3"))?)
         );
         assert_eq!(inventory["blobs"], serde_json::json!([hash(BODY)]));
-        assert_eq!(inventory["source_sha256"].as_str().unwrap().len(), 64);
+        let fingerprint = env!("REPLAY_SOURCE_SHA256");
+        assert_eq!(inventory["source_sha256"], fingerprint);
+        assert_eq!(fingerprint.len(), 64);
         for sidecar in ["evidence.sqlite3-journal", "fink.sqlite3-wal"] {
             let path = snapshot.join(sidecar);
             fs::write(&path, b"incomplete")?;
@@ -159,7 +161,6 @@ fn a_damaged_generation_cannot_publish_a_workspace_or_replace_an_earlier_copy() 
             assert!(restore(&backup_dir, &target).is_err());
             assert!(!target.join("workspace").exists());
             if i == 0 {
-                let fingerprint = inventory["source_sha256"].as_str().unwrap();
                 let mismatch =
                     std::str::from_utf8(&bytes)?.replace(fingerprint, &hash(b"another build"));
                 fs::write(path, mismatch)?;
