@@ -21,8 +21,16 @@ const NAMED: &str =
     "ZTFtest is a candidate. On 2026-03-22 at 07:35:25 UTC it measured g = 19.7 ± 0.2 mag.";
 const CONE: &[u8] = br#"[{"i:objectId":"ZTFtest","i:candid":111,"d:nalerthist":24}]"#;
 
-fn at(time: &str) -> UtcTime {
-    format!("2026-03-22T{time}Z").parse().unwrap()
+fn at(time: &str) -> Result<UtcTime, chrono::ParseError> {
+    format!("2026-03-22T{time}Z").parse()
+}
+
+fn evaluation_error(error: InvalidRefresh) -> String {
+    format!("failed to evaluate fixture pages: {error:?}")
+}
+
+fn page_error(error: Rejection) -> String {
+    format!("fixture page rejected: {error:?}")
 }
 
 fn selected(body: &str) -> TestResult<Plan> {
@@ -37,11 +45,11 @@ fn selected(body: &str) -> TestResult<Plan> {
             let report =
                 json!({"circularId":number,"format":"text/plain","version":version,"body":text});
             revision = store
-                .import_circular(at(time), report.to_string().as_bytes(), None)?
+                .import_circular(at(time)?, report.to_string().as_bytes(), None)?
                 .revision
                 .ok_or("missing fixture revision")?;
         }
-        let view = store.reconciled_cases(&revision, at("04:35:00"))?;
+        let view = store.reconciled_cases(&revision, at("04:35:00")?)?;
         let old = view.cases.reports[0]
             .receipt()
             .ok_or("missing superseded receipt")?;
@@ -53,14 +61,17 @@ fn selected(body: &str) -> TestResult<Plan> {
     })
 }
 
-fn first(plan: &Plan) -> Lookup {
-    let mut pending = plan.evaluate(&[], at("04:35:00")).unwrap().requests;
+fn first(plan: &Plan) -> TestResult<Lookup> {
+    let mut pending = plan
+        .evaluate(&[], at("04:35:00")?)
+        .map_err(evaluation_error)?
+        .requests;
     assert_eq!(pending.len(), 1);
-    pending.remove(0).query
+    Ok(pending.remove(0).query)
 }
 
-fn page(query: &Lookup, bytes: &[u8]) -> Page {
-    decode(query, bytes, at("08:00:00"), 1, Last, None).unwrap()
+fn page(query: &Lookup, bytes: &[u8]) -> TestResult<Page> {
+    decode(query, bytes, at("08:00:00")?, 1, Last, None).map_err(|e| page_error(e).into())
 }
 
 fn row(id: &str) -> String {
@@ -72,10 +83,10 @@ fn row(id: &str) -> String {
 #[test]
 fn adjacent_unquoted_tokens_survive_an_object_history_response() -> TestResult {
     let plan = selected(NAMED)?;
-    let query = first(&plan);
+    let query = first(&plan)?;
     let response = format!("[{},{}]", row(FIRST), row(SECOND))
         .replace("0.175448}", r#"null,"i:pid":9007199254740993,"i:isdiffpos":"f","i:drb":0.725,"i:drbversion":"test","extra":{"x":1},"assumedUtc":"2026-03-22T07:35:25Z","completeBinUtc":"2026-03-22T07:35:25Z"}"#);
-    let pages = [page(&query, response.as_bytes())];
+    let pages = [page(&query, response.as_bytes())?];
     let history = &pages[0];
     assert_eq!(history.unknown_fields.len(), 6);
     let one = &history.detections[0];
@@ -86,7 +97,9 @@ fn adjacent_unquoted_tokens_survive_an_object_history_response() -> TestResult {
     assert_eq!(one.metadata["i:drb"], "0.725");
     assert_eq!(one.metadata["i:drbversion"], "test");
     assert!(one.synthetic_start_utc.is_none() && history.complete_bin_utc.is_none());
-    let view = plan.evaluate(&pages, at("08:00:00")).unwrap();
+    let view = plan
+        .evaluate(&pages, at("08:00:00")?)
+        .map_err(evaluation_error)?;
     assert!(view.spatial.is_empty());
     assert_eq!(view.attachments[0].state, Unresolved);
     let response = serde_json::to_value(view)?;
@@ -99,7 +112,7 @@ fn adjacent_unquoted_tokens_survive_an_object_history_response() -> TestResult {
 #[test]
 fn malformed_rows_are_quarantined_without_losing_their_neighbours_or_leaking_values() -> TestResult
 {
-    let query = first(&selected(NAMED)?);
+    let query = first(&selected(NAMED)?)?;
     let invalid = [
         row("1e2"),
         row("12.0"),
@@ -115,7 +128,7 @@ fn malformed_rows_are_quarantined_without_losing_their_neighbours_or_leaking_val
     ];
     let valid = row(r#""000002""#).replace(r#""i:fid":1"#, r#""i:fid":99"#);
     let reply = format!("[{valid},{},{}]", invalid.join(","), row(FIRST));
-    let result = page(&query, reply.as_bytes());
+    let result = page(&query, reply.as_bytes())?;
     assert_eq!(result.quarantine.len(), invalid.len());
     assert_eq!(result.quarantine[3].field, "i:objectId");
     assert_eq!(result.detections.len(), 2);
@@ -133,8 +146,9 @@ fn malformed_rows_are_quarantined_without_losing_their_neighbours_or_leaking_val
 #[test]
 fn arrays_have_hard_size_and_structure_limits_and_an_empty_body_is_not_an_empty_array() -> TestResult
 {
-    let query = first(&selected(POSITION)?);
-    let read = |bytes: &[u8]| decode(&query, bytes, at("04:35:00"), 1, Last, None);
+    let query = first(&selected(POSITION)?)?;
+    let received = at("04:35:00")?;
+    let read = |bytes: &[u8]| decode(&query, bytes, received, 1, Last, None);
     assert!(matches!(read(b""), Err(Rejection::Empty)));
     assert!(matches!(
         read(&vec![b' '; MAX_DATA_BYTES + 1]),
@@ -149,7 +163,7 @@ fn arrays_have_hard_size_and_structure_limits_and_an_empty_body_is_not_an_empty_
     ] {
         assert!(read(invalid).is_err());
     }
-    let empty = read(b"[]").unwrap();
+    let empty = read(b"[]").map_err(page_error)?;
     assert!(empty.objects.is_empty() && empty.quarantine.is_empty());
     for (count, length, valid) in [(256, 256, true), (257, 256, false), (256, 257, false)] {
         let extras = (2..count)
@@ -159,7 +173,7 @@ fn arrays_have_hard_size_and_structure_limits_and_an_empty_body_is_not_an_empty_
             r#"[{{"{}":0,"i:objectId":"ZTFtest"{extras}}}]"#,
             "z".repeat(length)
         );
-        let page = read(row.as_bytes()).unwrap();
+        let page = read(row.as_bytes()).map_err(page_error)?;
         assert_eq!(page.objects.len(), usize::from(valid));
         assert_eq!(page.quarantine.len(), usize::from(!valid));
         if valid {
@@ -185,7 +199,9 @@ fn only_the_selected_current_sources_generate_work_and_both_causes_survive_dedup
     let plan = selected(&format!(
         "{POSITION} {other} {wide} {NAMED} ZTFdenied is not a candidate. For comparison, ZTFanother is a candidate."
     ))?;
-    let start = plan.evaluate(&[], at("04:35:00")).unwrap();
+    let start = plan
+        .evaluate(&[], at("04:35:00")?)
+        .map_err(evaluation_error)?;
     assert_eq!(start.requests.len(), 2);
     let cone = &start.requests[0];
     let Lookup::Cone(circle) = &cone.query else {
@@ -195,8 +211,10 @@ fn only_the_selected_current_sources_generate_work_and_both_causes_survive_dedup
     assert_eq!(circle.radius_arcsec(), "10");
     assert_eq!(cone.origins.len(), 2);
     let response = br#"[{"i:objectId":"ZTFtest"},{"i:objectId":"ZTFother"},{"i:objectId":"ZTFtest"},{"i:objectId":"ZTFbad&extra=1"},{"i:objectId":"ZTFbad","i:candid":1.0}]"#;
-    let pages = [page(&cone.query, response)];
-    let result = plan.evaluate(&pages, at("08:00:00")).unwrap();
+    let pages = [page(&cone.query, response)?];
+    let result = plan
+        .evaluate(&pages, at("08:00:00")?)
+        .map_err(evaluation_error)?;
     assert_eq!(result.requests.len(), 3);
     assert_eq!(result.requests[0].pages[0].quarantine.len(), 2);
     let test = &result.requests[2];
@@ -216,15 +234,17 @@ fn only_the_selected_current_sources_generate_work_and_both_causes_survive_dedup
     let named = decode(
         &test.query,
         format!("[{}]", row(FIRST)).as_bytes(),
-        at("07:59:59"),
+        at("07:59:59")?,
         1,
         Last,
         None,
     )
-    .unwrap();
+    .map_err(page_error)?;
     let [cone_reply] = pages;
     let early = [named, cone_reply];
-    let view = plan.evaluate(&early, at("08:00:00")).unwrap();
+    let view = plan
+        .evaluate(&early, at("08:00:00")?)
+        .map_err(evaluation_error)?;
     assert!(view.spatial.is_empty());
     assert_eq!(view.attachments[0].possible, [FIRST].into());
     assert_eq!(
@@ -238,31 +258,39 @@ fn only_the_selected_current_sources_generate_work_and_both_causes_survive_dedup
 fn each_refresh_requires_its_own_cone_and_an_eligible_history_for_a_spatial_candidate() -> TestResult
 {
     let plan = selected(POSITION)?;
-    let cone = first(&plan);
-    let empty = [decode(&cone, b"[]", at("04:35:00"), 1, Last, None).unwrap()];
-    let initial = plan.evaluate(&empty, at("04:35:00")).unwrap();
+    let cone = first(&plan)?;
+    let empty = [decode(&cone, b"[]", at("04:35:00")?, 1, Last, None).map_err(page_error)?];
+    let initial = plan
+        .evaluate(&empty, at("04:35:00")?)
+        .map_err(evaluation_error)?;
     assert_eq!(initial.requests[0].next_page, None);
     assert!(matches!(
-        plan.evaluate(&empty, "2027-06-28T00:00:00Z".parse().unwrap()),
+        plan.evaluate(&empty, "2027-06-28T00:00:00Z".parse()?),
         Err(InvalidRefresh::WrongScope)
     ));
-    let mut pages = vec![page(&cone, CONE)];
-    let expanded = plan.evaluate(&pages, at("08:00:00")).unwrap();
+    let mut pages = vec![page(&cone, CONE)?];
+    let expanded = plan
+        .evaluate(&pages, at("08:00:00")?)
+        .map_err(evaluation_error)?;
     assert!(expanded.spatial.is_empty());
     let two = format!(
         "[{},{}]",
         row(FIRST),
         row(SECOND).replace("0.4184451", "0.47")
     );
-    pages.push(page(&expanded.requests[1].query, two.as_bytes()));
+    pages.push(page(&expanded.requests[1].query, two.as_bytes())?);
     assert!(matches!(
-        plan.evaluate(&pages[1..], at("08:00:00")),
+        plan.evaluate(&pages[1..], at("08:00:00")?),
         Err(InvalidRefresh::WrongScope)
     ));
-    let before = plan.evaluate(&pages, at("07:59:59")).unwrap();
+    let before = plan
+        .evaluate(&pages, at("07:59:59")?)
+        .map_err(evaluation_error)?;
     assert_eq!(before.requests.len(), 1);
     assert_eq!(before.requests[0].next_page, Some(1));
-    let result = plan.evaluate(&pages, at("08:00:00")).unwrap();
+    let result = plan
+        .evaluate(&pages, at("08:00:00")?)
+        .map_err(evaluation_error)?;
     assert_eq!(result.spatial.len(), 2);
     assert!(result.pending_followups.is_empty());
     let candidate = &result.spatial[0];
@@ -270,9 +298,9 @@ fn each_refresh_requires_its_own_cone_and_an_eligible_history_for_a_spatial_cand
     assert!(candidate.candidate && (candidate.separation_arcsec - 2.6824).abs() < 0.01);
     assert!(!result.spatial[1].inside && !result.spatial[1].candidate);
     assert!(initial.spatial.is_empty());
-    pages[1].received_at = at("07:59:59");
+    pages[1].received_at = at("07:59:59")?;
     assert!(matches!(
-        plan.evaluate(&pages, at("08:00:00")),
+        plan.evaluate(&pages, at("08:00:00")?),
         Err(InvalidRefresh::WrongScope)
     ));
     Ok(())
@@ -282,39 +310,48 @@ fn each_refresh_requires_its_own_cone_and_an_eligible_history_for_a_spatial_cand
 fn missing_page_keeps_uniqueness_open_and_a_second_matching_detection_makes_it_ambiguous()
 -> TestResult {
     let plan = selected(NAMED)?;
-    let query = first(&plan);
+    let query = first(&plan)?;
+    let start = at("07:35:25")?;
+    let received = at("08:00:00")?;
     let control = |id: &str| Synthetic {
-        start_utc_by_candid: [(id.into(), at("07:35:25"))].into(),
-        complete_bin_utc: Some(at("07:35:25")),
+        start_utc_by_candid: [(id.into(), start)].into(),
+        complete_bin_utc: Some(start),
     };
     let answer = |number, state, id: &str| {
         decode(
             &query,
             format!("[{}]", row(id)).as_bytes(),
-            at("08:00:00"),
+            received,
             number,
             state,
             Some(&control(id)),
         )
-        .unwrap()
+        .map_err(page_error)
     };
-    let mut pages = vec![answer(1, More, FIRST)];
-    let partial = plan.evaluate(&pages, at("08:00:00")).unwrap();
+    let mut pages = vec![answer(1, More, FIRST)?];
+    let partial = plan
+        .evaluate(&pages, at("08:00:00")?)
+        .map_err(evaluation_error)?;
     assert_eq!(partial.requests[0].next_page, Some(2));
     assert_eq!(partial.attachments[0].state, IncompleteCoverage);
-    pages.push(answer(2, Last, SECOND));
+    pages.push(answer(2, Last, SECOND)?);
     pages.reverse();
-    let full = plan.evaluate(&pages, at("08:00:00")).unwrap();
+    let full = plan
+        .evaluate(&pages, at("08:00:00")?)
+        .map_err(evaluation_error)?;
     assert_eq!(full.attachments[0].state, Ambiguous);
     assert_eq!(full.attachments[0].possible, [FIRST, SECOND].into());
-    pages[0] = answer(2, Last, FIRST);
+    pages[0] = answer(2, Last, FIRST)?;
     assert_eq!(
-        plan.evaluate(&pages, at("08:00:00")).unwrap().attachments[0].state,
+        plan.evaluate(&pages, at("08:00:00")?)
+            .map_err(evaluation_error)?
+            .attachments[0]
+            .state,
         Attached
     );
-    pages[0] = answer(3, Last, FIRST);
+    pages[0] = answer(3, Last, FIRST)?;
     assert!(matches!(
-        plan.evaluate(&pages, at("08:00:00")),
+        plan.evaluate(&pages, at("08:00:00")?),
         Err(InvalidRefresh::InconsistentPages)
     ));
     for (state, body) in [
@@ -324,15 +361,15 @@ fn missing_page_keeps_uniqueness_open_and_a_second_matching_detection_makes_it_a
         let incomplete = [decode(
             &query,
             body.as_bytes(),
-            at("08:00:00"),
+            at("08:00:00")?,
             1,
             state,
             Some(&control(FIRST)),
         )
-        .unwrap()];
+        .map_err(page_error)?];
         assert_eq!(
-            plan.evaluate(&incomplete, at("08:00:00"))
-                .unwrap()
+            plan.evaluate(&incomplete, at("08:00:00")?)
+                .map_err(evaluation_error)?
                 .attachments[0]
                 .state,
             IncompleteCoverage
@@ -344,7 +381,7 @@ fn missing_page_keeps_uniqueness_open_and_a_second_matching_detection_makes_it_a
 #[test]
 fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision() -> TestResult {
     let plan = selected(&NAMED.replace("19.7", "19.70"))?;
-    let query = first(&plan);
+    let query = first(&plan)?;
     for (time, filter, mag, state) in [
         ("07:35:24.500", "1", "20.005", Attached),
         ("07:35:25.500", "1", "20.005", Unresolved),
@@ -353,8 +390,8 @@ fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision
         ("07:35:25", "2", "20.005", Unresolved),
     ] {
         let control = Synthetic {
-            start_utc_by_candid: [(FIRST.into(), at(time))].into(),
-            complete_bin_utc: Some(at("07:35:25")),
+            start_utc_by_candid: [(FIRST.into(), at(time)?)].into(),
+            complete_bin_utc: Some(at("07:35:25")?),
         };
         let body = format!("[{}]", row(FIRST))
             .replace("19.699455", mag)
@@ -363,35 +400,39 @@ fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision
         let pages = [decode(
             &query,
             body.as_bytes(),
-            at("08:00:00"),
+            at("08:00:00")?,
             1,
             Last,
             Some(&control),
         )
-        .unwrap()];
-        let view = plan.evaluate(&pages, at("08:00:00")).unwrap();
+        .map_err(page_error)?];
+        let view = plan
+            .evaluate(&pages, at("08:00:00")?)
+            .map_err(evaluation_error)?;
         assert_eq!(view.attachments[0].state, state, "{time} {filter} {mag}");
     }
 
     let plan = selected(&NAMED.replace("2026-03-22 at 07:35:25", "2017-01-01 at 00:00:00"))?;
-    let query = first(&plan);
+    let query = first(&plan)?;
     let body = format!("[{}]", row(FIRST));
     for (time, expected) in [("23:59:59.750", Unresolved), ("23:59:60.500", Attached)] {
-        let start = format!("2016-12-31T{time}Z").parse().unwrap();
+        let start = format!("2016-12-31T{time}Z").parse()?;
         let control = Synthetic {
             start_utc_by_candid: [(FIRST.into(), start)].into(),
-            complete_bin_utc: Some("2017-01-01T00:00:00Z".parse().unwrap()),
+            complete_bin_utc: Some("2017-01-01T00:00:00Z".parse()?),
         };
         let pages = [decode(
             &query,
             body.as_bytes(),
-            at("08:00:00"),
+            at("08:00:00")?,
             1,
             Last,
             Some(&control),
         )
-        .unwrap()];
-        let view = plan.evaluate(&pages, at("08:00:00")).unwrap();
+        .map_err(page_error)?];
+        let view = plan
+            .evaluate(&pages, at("08:00:00")?)
+            .map_err(evaluation_error)?;
         assert_eq!(view.attachments[0].state, expected, "{time}");
     }
 
@@ -407,11 +448,11 @@ fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision
     }
 
     let control = Synthetic {
-        complete_bin_utc: Some("2016-12-31T23:59:60Z".parse().unwrap()),
+        complete_bin_utc: Some("2016-12-31T23:59:60Z".parse()?),
         ..Synthetic::default()
     };
     for (fraction, complete) in [("499999999", false), ("500", true)] {
-        let received = format!("2016-12-31T23:59:60.{fraction}Z").parse().unwrap();
+        let received = format!("2016-12-31T23:59:60.{fraction}Z").parse()?;
         let page = decode(&query, b"[]", received, 1, Last, Some(&control));
         assert_eq!(page.is_ok(), complete);
     }
@@ -419,32 +460,35 @@ fn controlled_matches_use_the_half_open_bin_and_exact_reported_decimal_precision
 }
 
 #[test]
-fn duplicate_synthetic_start_keys_cannot_replace_the_first_exposure_time() {
+fn duplicate_synthetic_start_keys_cannot_replace_the_first_exposure_time() -> TestResult {
     let raw = br#"{"startUtcByCandid":{"101":"2026-03-22T07:35:24Z","\u003101":"2026-03-22T07:35:25Z"},"completeBinUtc":"2026-03-22T07:35:25Z"}"#;
     assert!(serde_json::from_slice::<Synthetic>(raw).is_err());
     let valid =
         br#"{"startUtcByCandid":{"101":"2026-03-22T07:35:24Z","0101":"2026-03-22T07:35:25Z"}}"#;
-    let times = serde_json::from_slice::<Synthetic>(valid)
-        .unwrap()
-        .start_utc_by_candid;
-    assert_eq!(times["101"], at("07:35:24"));
-    assert_eq!(times["0101"], at("07:35:25"));
+    let times = serde_json::from_slice::<Synthetic>(valid)?.start_utc_by_candid;
+    assert_eq!(times["101"], at("07:35:24")?);
+    assert_eq!(times["0101"], at("07:35:25")?);
+    Ok(())
 }
 
 #[test]
 fn changed_scientific_fields_keep_both_rows_and_withhold_a_unique_candidate() -> TestResult {
     let plan = selected(&format!("{POSITION} {NAMED}"))?;
-    let pending = plan.evaluate(&[], at("08:00:00")).unwrap();
+    let pending = plan
+        .evaluate(&[], at("08:00:00")?)
+        .map_err(evaluation_error)?;
     let history = format!(
         "[{},{}]",
         row(FIRST),
         row(FIRST).replace("19.699455", "19.699456")
     );
     let pages = [
-        page(&pending.requests[0].query, CONE),
-        page(&pending.requests[1].query, history.as_bytes()),
+        page(&pending.requests[0].query, CONE)?,
+        page(&pending.requests[1].query, history.as_bytes())?,
     ];
-    let view = plan.evaluate(&pages, at("08:00:00")).unwrap();
+    let view = plan
+        .evaluate(&pages, at("08:00:00")?)
+        .map_err(evaluation_error)?;
     assert_eq!(view.conflicting_candids, [FIRST].into());
     assert_eq!(view.spatial.len(), 2);
     assert!(view.spatial.iter().all(|s| s.inside && !s.candidate));
@@ -454,10 +498,12 @@ fn changed_scientific_fields_keep_both_rows_and_withhold_a_unique_candidate() ->
         for (alternate, conflict) in [("7.25e-1", false), ("0.725000000000000001", true)] {
             let body = format!("[{},{}]", score("0.725"), score(alternate));
             let replies = [
-                page(&pending.requests[0].query, CONE),
-                page(&pending.requests[1].query, body.as_bytes()),
+                page(&pending.requests[0].query, CONE)?,
+                page(&pending.requests[1].query, body.as_bytes())?,
             ];
-            let result = plan.evaluate(&replies, at("08:00:00")).unwrap();
+            let result = plan
+                .evaluate(&replies, at("08:00:00")?)
+                .map_err(evaluation_error)?;
             assert_eq!(replies[1].detections[1].metadata[key], alternate);
             assert_eq!(
                 result.conflicting_candids.contains(FIRST),

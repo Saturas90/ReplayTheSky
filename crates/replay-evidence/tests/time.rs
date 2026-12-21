@@ -3,15 +3,17 @@ use replay_evidence::core::{
     time::{Format::*, Rounding::*, Scale, Tai, Time},
 };
 
-fn tai(utc: &str) -> Tai {
-    Tai::from_utc(utc.parse().unwrap()).unwrap()
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn tai(utc: &str) -> TestResult<Tai> {
+    Tai::from_utc(utc.parse()?).ok_or_else(|| format!("no TAI conversion for {utc}").into())
 }
 
 #[test]
-fn time1_tracks_continuous_tai_through_the_utc_leap_second() {
+fn time1_tracks_continuous_tai_through_the_utc_leap_second() -> TestResult {
     // IAU SOFA Time Scale and Calendar Tools, rev. 1.63: 21:25:10.5 TAI.
     assert_eq!(
-        tai("2006-01-15T21:24:37.5Z").nanoseconds(),
+        tai("2006-01-15T21:24:37.5Z")?.nanoseconds(),
         1_137_360_310_500_000_000
     );
     for (utc, ticks) in [
@@ -19,13 +21,14 @@ fn time1_tracks_continuous_tai_through_the_utc_leap_second() {
         ("2016-12-31T23:59:60Z", 1_483_228_836_000_000_000),
         ("2017-01-01T00:00:00Z", 1_483_228_837_000_000_000),
     ] {
-        assert_eq!(tai(utc).nanoseconds(), ticks);
-        assert_eq!(tai(utc).utc(), Some(utc.parse::<UtcTime>().unwrap()));
+        assert_eq!(tai(utc)?.nanoseconds(), ticks);
+        assert_eq!(tai(utc)?.utc(), Some(utc.parse::<UtcTime>()?));
     }
+    Ok(())
 }
 
 #[test]
-fn calendar_offsets_julian_noon_and_midnight_are_scale_specific() {
+fn calendar_offsets_julian_noon_and_midnight_are_scale_specific() -> TestResult {
     for (raw, format, utc) in [
         ("2451545.0", Jd(Scale::Utc), "2000-01-01T12:00:00Z"),
         ("2451545.0", Jd(Scale::Tai), "2000-01-01T11:59:28Z"),
@@ -54,14 +57,16 @@ fn calendar_offsets_julian_noon_and_midnight_are_scale_specific() {
         ("41317", Mjd(Scale::Utc), "1972-01-01T00:00:00Z"),
         ("61584", Mjd(Scale::Tai), "2027-06-27T23:59:23Z"),
     ] {
-        let value = Time::parse(raw, format, Exact).unwrap();
-        assert_eq!(value.earliest, tai(utc), "{raw}");
-        assert_eq!(value.latest.utc(), Some(utc.parse().unwrap()), "{raw}");
+        let value = Time::parse(raw, format, Exact)
+            .ok_or_else(|| format!("could not parse {raw} as {format:?}"))?;
+        assert_eq!(value.earliest, tai(utc)?, "{raw}");
+        assert_eq!(value.latest.utc(), Some(utc.parse()?), "{raw}");
     }
+    Ok(())
 }
 
 #[test]
-fn eligibility_waits_for_the_entire_outward_rounded_interval() {
+fn eligibility_waits_for_the_entire_outward_rounded_interval() -> TestResult {
     for (raw, format, rounding, earliest, latest) in [
         (
             "2026-03-22T04:32:32.742Z",
@@ -120,21 +125,23 @@ fn eligibility_waits_for_the_entire_outward_rounded_interval() {
             "2017-01-01T00:00:00.000000001Z",
         ),
     ] {
-        let time = Time::parse(raw, format, rounding).unwrap();
-        assert_eq!(time.earliest, tai(earliest), "{raw}");
-        assert_eq!(time.latest, tai(latest), "{raw}");
+        let time = Time::parse(raw, format, rounding)
+            .ok_or_else(|| format!("could not parse {raw} as {format:?}"))?;
+        assert_eq!(time.earliest, tai(earliest)?, "{raw}");
+        assert_eq!(time.latest, tai(latest)?, "{raw}");
         if time.earliest != time.latest {
             assert!(!time.available_by(time.earliest), "{raw}");
         }
-        assert!(time.available_by(tai(latest)), "{raw}");
+        assert!(time.available_by(tai(latest)?), "{raw}");
         let before = if latest == "2017-01-01T00:00:00Z" {
-            tai("2016-12-31T23:59:60.999999999Z")
+            tai("2016-12-31T23:59:60.999999999Z")?
         } else {
-            let utc = latest.parse::<UtcTime>().unwrap() - chrono::TimeDelta::nanoseconds(1);
-            Tai::from_utc(utc).unwrap()
+            let utc = latest.parse::<UtcTime>()? - chrono::TimeDelta::nanoseconds(1);
+            Tai::from_utc(utc).ok_or("time just before eligibility is outside TAI coverage")?
         };
         assert!(!time.available_by(before), "{raw}");
     }
+    Ok(())
 }
 
 #[test]

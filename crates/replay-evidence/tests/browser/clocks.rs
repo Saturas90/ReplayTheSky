@@ -1,4 +1,4 @@
-use super::{Error, Media, TestResult, case_a, json, payload, read_view};
+use super::{Error, Media, TestResult, array, case_a, json, payload, read_view};
 use replay_evidence::core::correlation::evaluate;
 use replay_evidence::core::media::{self, Kind, Slot};
 use replay_evidence::core::time::Tai;
@@ -45,7 +45,7 @@ fn strict_clocks_cannot_use_archive_content_or_scheduled_deliveries() -> TestRes
         assert_eq!(hit, view(PUBLIC, &format!("{before}&step=next"))?);
         assert_eq!(hit["notices"], json!(notices));
         assert_eq!(hit["events"], json!([]));
-        assert_eq!(hit["milestones"].as_array().unwrap().len(), notices.len());
+        assert_eq!(array(&hit, "milestones")?.len(), notices.len());
         assert_eq!(
             view(ARCHIVE, &before)?["events"][0]["reports"]
                 .as_array()
@@ -55,7 +55,7 @@ fn strict_clocks_cannot_use_archive_content_or_scheduled_deliveries() -> TestRes
         assert_eq!(
             view(ARCHIVE, &format!("at={published}"))?["events"][0]["reports"]
                 .as_array()
-                .unwrap()
+                .ok_or("missing or invalid reports")?
                 .len(),
             notices.len()
         );
@@ -130,14 +130,14 @@ fn archive_uses_assumed_exposure_ticks_without_simulating_retrievals() -> TestRe
             view(ARCHIVE, &format!("at={ms}&ns={}&step=prev", ns + 1))?
         );
         assert_eq!(hit["ns"], ns);
-        let rows = hit["events"][0]["detections"].as_array().unwrap();
+        let rows = array(&hit["events"][0], "detections")?;
         assert_eq!(rows.len(), count);
         let row = &rows[count - 1];
         assert_eq!(row["candid"], candid);
         assert_eq!(row["observedNs"], ns);
         assert_eq!(row["availableAt"], Value::Null);
         assert_eq!(row["assessment"], "proposed");
-        let cutouts = row["cutouts"].as_array().unwrap();
+        let cutouts = array(row, "cutouts")?;
         assert_eq!(cutouts.len(), 3);
         for slot in cutouts {
             assert!(

@@ -328,7 +328,7 @@ impl Pipeline for Versioned {
 
     fn extract(&self, delivery: &Delivery<'_>) -> std::result::Result<Extraction, Rejection> {
         let mut facts = Frozen.extract(delivery)?;
-        let doc = facts.document.as_mut().unwrap();
+        let doc = facts.document.as_mut().ok_or(Rejection::InvalidEvidence)?;
         match doc.number.as_str() {
             "44068" => doc.version = Some("0009007199254740993".into()),
             "44075" => doc.edited_at = doc.published_at,
@@ -346,43 +346,46 @@ impl Pipeline for Versioned {
 fn shared_versions_keep_receipts_and_expose_variants_only_when_eligible() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Versioned)?;
-        let schedule = case_a::pilot();
-        let reports = [&schedule[0], &schedule[1], &schedule[4]];
-        let at = reports[2].received_at;
-        for (i, d) in reports.iter().enumerate() {
-            store.capture(&format!("first{i}"), d, Retention::Local)?;
+        let mut schedule = case_a::pilot().into_iter();
+        let (Some(first), Some(second), Some(last)) =
+            (schedule.next(), schedule.next(), schedule.nth(2))
+        else {
+            return Err("missing pilot reports".into());
+        };
+        let at = last.received_at;
+        let mut reports = Vec::new();
+        for (i, d) in [first, second, last].into_iter().enumerate() {
+            store.capture(&format!("first{i}"), &d, Retention::Local)?;
             let other_wrapper = [b"\n".as_slice(), d.bytes].concat();
-            store.capture(
-                &format!("repeat{i}"),
-                &Delivery {
-                    bytes: &other_wrapper,
-                    ..(*d).clone()
-                },
-                Retention::Local,
-            )?;
+            let repeat = Delivery {
+                bytes: &other_wrapper,
+                ..d
+            };
+            store.capture(&format!("repeat{i}"), &repeat, Retention::Local)?;
+            reports.push((repeat.request, d.bytes));
         }
         let old = store
             .resume()?
             .ok_or("no revision after initial publication")?;
         let first_run = store.published_run(&old)?;
-        assert_eq!(first_run["cones"].as_array().unwrap().len(), 3);
-        assert_eq!(first_run["mentions"].as_array().unwrap().len(), 1);
+        assert_eq!(first_run["cones"].as_array().map(Vec::len), Some(3));
+        assert_eq!(first_run["mentions"].as_array().map(Vec::len), Some(1));
         let later = at + chrono::TimeDelta::nanoseconds(1);
-        for (i, d) in reports.iter().enumerate() {
-            let source = std::str::from_utf8(d.bytes)?;
+        for (i, (request, bytes)) in reports.into_iter().enumerate() {
+            let source = std::str::from_utf8(bytes)?;
             let changed = if i == 2 {
                 // Both tokens have the same f64 projection. The publication changed.
                 source.replace("\"mag\": 19.7", "\"mag\": 19.7000000000000001")
             } else {
                 source.replace("\"paraphrase\": \"", "\"paraphrase\": \"Changed. ")
             };
-            assert_ne!(changed.as_bytes(), d.bytes);
+            assert_ne!(changed.as_bytes(), bytes);
             store.capture(
                 &format!("change{i}"),
                 &Delivery {
                     received_at: later,
                     bytes: changed.as_bytes(),
-                    ..(*d).clone()
+                    request,
                 },
                 Retention::Local,
             )?;
@@ -439,9 +442,8 @@ fn shared_attribution_stays_bounded_for_many_localizations() -> TestResult {
         assert_eq!(
             store.published_run(&revision)?["cones"]
                 .as_array()
-                .unwrap()
-                .len(),
-            128
+                .map(Vec::len),
+            Some(128)
         );
         // The displayed event key itself is repeated in every query and claim.
         report["event"] = Value::String(text);
@@ -770,7 +772,13 @@ fn report_visit_upgrade_preserves_prior_publications_without_guessing_a_visit() 
                 let intact = store.events_at(&retry, later, None, &Default::default())?;
                 assert_eq!(intact.assessed.assessment.events[0].opened_at, later);
             }
-            assert!(first.visit.unwrap().previous_revision.is_none());
+            assert!(
+                first
+                    .visit
+                    .ok_or("missing first visit")?
+                    .previous_revision
+                    .is_none()
+            );
             store.acknowledge_events(&pin)?;
             assert_eq!(store.published_run(&pin)?, expected);
             Ok(())
@@ -949,7 +957,7 @@ fn indeterminate_polar_distance_keeps_both_search_origins() -> TestResult {
         assert!(
             run["candidates"][0]["limits"]
                 .as_array()
-                .unwrap()
+                .ok_or("missing candidate limits")?
                 .iter()
                 .any(|limit| limit == "separation-unavailable")
         );
@@ -1034,8 +1042,7 @@ fn repeated_event_and_request_bytes_are_bounded_before_publication() -> TestResu
             } else {
                 let origin = format!("GCN/44075/{key}");
                 report["positions"][0]["instrument"] = Value::String(key);
-                cone["origin"] = Value::String(origin.clone());
-                reply.request = Request::Cone(origin);
+                cone["origin"] = Value::String(origin);
             }
             let bytes = serde_json::to_vec(&report)?;
             store.capture(
@@ -1062,6 +1069,12 @@ fn repeated_event_and_request_bytes_are_bounded_before_publication() -> TestResu
                 reply
             };
             let large = serde_json::to_vec(if repeated_event { &history } else { &cone })?;
+            if !repeated_event {
+                let Value::String(origin) = cone["origin"].take() else {
+                    return Err("missing cone origin".into());
+                };
+                delivery.request = Request::Cone(origin);
+            }
             let small = delivery.bytes;
             delivery.bytes = &large;
             store.capture("excess", &delivery, Retention::Local)?;
@@ -1074,7 +1087,7 @@ fn repeated_event_and_request_bytes_are_bounded_before_publication() -> TestResu
                 Status::Rejected("EvaluationTooLarge".into())
             );
             let before = store.published_run(&old)?;
-            assert!(before["candidates"].as_array().unwrap().is_empty());
+            assert_eq!(before["candidates"], serde_json::json!([]));
             delivery.bytes = small;
             store.capture("small", &delivery, Retention::Local)?;
             let next = store.resume()?.ok_or("no revision after smaller retry")?;
@@ -1086,8 +1099,8 @@ fn repeated_event_and_request_bytes_are_bounded_before_publication() -> TestResu
                 "histories"
             };
             assert_eq!(
-                store.published_run(&next)?[field].as_array().unwrap().len(),
-                1
+                store.published_run(&next)?[field].as_array().map(Vec::len),
+                Some(1)
             );
             Ok(())
         })?;

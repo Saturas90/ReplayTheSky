@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 fn latest(number: &str) -> Result<CircularRequest> {
@@ -6,8 +7,7 @@ fn latest(number: &str) -> Result<CircularRequest> {
 }
 
 fn stopped(db: &Connection, job: &CircularRequest) -> Result<Option<Limit>> {
-    Ok(journal::previous(db, &Request::Circular(job.clone()))?
-        .and_then(|(previous, _)| previous.stop()))
+    Ok(journal::previous_circular(db, job)?.and_then(|(previous, _)| previous.stop()))
 }
 
 #[derive(Default)]
@@ -51,11 +51,12 @@ fn gap(
     let mut missing: Vec<_> = editions
         .iter()
         .filter(|(_, edition)| !edition.published || edition.damaged)
-        .map(|(version, _)| version.to_owned())
+        .map(|(version, _)| Cow::Borrowed(version.as_str()))
         .chain(
             (1..=limit)
                 .map(|index| index.to_string())
-                .filter(|v| !editions.contains_key(v)),
+                .filter(|v| !editions.contains_key(v))
+                .map(Cow::Owned),
         )
         .collect();
     if let Some(version) = cursor
@@ -65,8 +66,8 @@ fn gap(
     }
     let mut blocked = None;
     for version in missing {
-        let job =
-            CircularRequest::new(number, Some(&version)).map_err(|_| StoreError::InvalidRecord)?;
+        let job = CircularRequest::from_tokens(Cow::Borrowed(number), Some(version))
+            .map_err(|_| StoreError::InvalidRecord)?;
         if !resume || stopped(&store.db, &job)?.is_none() {
             return Ok(Some(job));
         }

@@ -78,6 +78,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ISSUE-0023 | [Verify the complete release on clean data](docs/acceptance.md), retain evidence and unresolved limitations | DONE | P1 | S | 0020, 0021, 0022 | B |
 | [ISSUE-0024](docs/issues/ISSUE-0024.md) | Rust maintenance · Remove avoidable clones and make failure handling explicit | DONE | — | M | 0005, 0011 | — |
 | ISSUE-0025 | [Audit Rust ownership and failure handling across the repository](docs/issues/ISSUE-0025/kontext.md) | DONE | P1 | M | 0019, 0024 | B |
+| ISSUE-0026 | [Remove unnecessary Rust copies and explicit unwrap calls](docs/issues/ISSUE-0026/kontext.md) | DONE | P1 | M | 0025 | — |
 
 A task moves from BACKLOG to READY only when every prerequisite has evidence and required inputs are available. Claim it as IN_PROGRESS, submit it for REVIEW after checks and mark DONE only on acceptance. Return review failures to IN_PROGRESS. Record concrete impediments as BLOCKED, then reassess readiness when resolved. Reopen on invalidated evidence. Never recycle IDs.
 
@@ -101,7 +102,7 @@ With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) coul
 
 [Rust quick start](README.md#quick-start) and [tests](docs/ui-demo.md#tests).
 
-[Clocks](docs/issues/ISSUE-0019/kontext.md#stand), [Rust audit](docs/issues/ISSUE-0025/kontext.md#stand), [recovery](docs/issues/ISSUE-0020/kontext.md#stand) and [guide](docs/issues/ISSUE-0022/kontext.md#stand) passed. [B verification and limits](docs/issues/ISSUE-0023/verification.md) complete. No open issues. Next, scope one conditional C experiment.
+[Clocks](docs/issues/ISSUE-0019/kontext.md#stand), [Rust audit](docs/issues/ISSUE-0025/kontext.md#stand), [recovery](docs/issues/ISSUE-0020/kontext.md#stand) and [guide](docs/issues/ISSUE-0022/kontext.md#stand) passed. [B verification and limits](docs/issues/ISSUE-0023/verification.md) complete. [ISSUE-0026 Rust maintenance](docs/issues/ISSUE-0026/kontext.md) received technical acceptance. Next, scope one conditional C experiment.
 
 On 2026-12-19 the Rust preview gained local ZTF image trios and the shared UI with rewind and focus corrections. See [UI demo](docs/ui-demo.md) for checks and limits.
 

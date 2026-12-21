@@ -244,5 +244,8 @@ fn cleanup_failure_does_not_replace_a_returned_error() {
         fs::remove_dir(dir)?;
         Err("original test error".into())
     });
-    assert_eq!(result.unwrap_err().to_string(), "original test error");
+    assert_eq!(
+        result.map_err(|error| error.to_string()),
+        Err("original test error".into())
+    );
 }

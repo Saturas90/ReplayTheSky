@@ -34,23 +34,27 @@ pub struct Delivery<'a> {
     pub bytes: &'a [u8],
 }
 
+/// A schedule or stored input can lend its request until selection is complete.
+pub(crate) struct BorrowedDelivery<'a> {
+    pub received_at: UtcTime,
+    pub request: &'a Request,
+    pub bytes: &'a [u8],
+}
+
 /// Select before decoding or computing metadata. Replays use the earliest
 /// delivery of identical bytes in the same scope, even after a retry.
 pub(crate) fn prefix<'a>(
-    schedule: &'a [Delivery<'_>],
+    schedule: impl Iterator<Item = BorrowedDelivery<'a>>,
     cutoff: UtcTime,
-) -> Vec<(&'a Delivery<'a>, Vec<UtcTime>)> {
-    let mut due: Vec<_> = schedule
-        .iter()
-        .filter(|d| d.received_at <= cutoff)
-        .collect();
-    due.sort_unstable_by_key(|d| (d.received_at, &d.request, d.bytes));
+) -> Vec<(BorrowedDelivery<'a>, Vec<UtcTime>)> {
+    let mut due: Vec<_> = schedule.filter(|d| d.received_at <= cutoff).collect();
+    due.sort_unstable_by_key(|d| (d.received_at, d.request, d.bytes));
     let mut seen = BTreeMap::<_, usize>::new();
-    let mut captures: Vec<(&Delivery<'_>, Vec<_>)> = Vec::new();
+    let mut captures: Vec<(BorrowedDelivery<'_>, Vec<_>)> = Vec::new();
     for delivery in due {
         let next = captures.len();
         let index = *seen
-            .entry((&delivery.request, delivery.bytes))
+            .entry((delivery.request, delivery.bytes))
             .or_insert(next);
         if index == next {
             captures.push((delivery, Vec::new()));

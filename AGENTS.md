@@ -10,4 +10,6 @@ Mark work complete only after acceptance. An implementing agent’s assertion al
 
 ## Rust ownership and failure handling
 
-Avoid unnecessary `.clone()` and `.unwrap()` calls. Prefer borrowing or moving values and handle errors and options explicitly. Cloning is appropriate for genuinely independent owned values, and deliberate test assertions may use unwrap when a panic is the intended failure signal. Do not substitute equivalent copies or move a panic elsewhere merely to remove these calls.
+Do not use `.unwrap()` or `.unwrap_err()` in Rust, including tests, examples and doctests, for either `Result` or `Option`. Propagate errors with `?` and precise errors, or use meaningful assertions and patterns. Do not blindly replace them with `expect`, indexing or defaults; genuine domain fallbacks are allowed.
+
+Prefer borrowing or moving to cloning, including test data. Copy only when independent ownership is necessary; do not hide equivalent copies behind other names. Substantiate remaining copies and their ownership needs in review.

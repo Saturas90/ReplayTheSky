@@ -1,4 +1,4 @@
-use super::{Media, TestResult, clocks::reconstructed_at_first_release, read_view};
+use super::{Media, TestResult, array, clocks::reconstructed_at_first_release, read_view};
 use replay_evidence::adapters::case_a::{self, irsa::Package};
 use replay_evidence::core::correlation::evaluate;
 use replay_evidence::core::media::{Kind, Slot};
@@ -18,7 +18,9 @@ fn at(schedule: &[Delivery<'_>], package: &Package, cutoff: i64) -> TestResult<V
     )?;
     assert_eq!(view["source"], "rust-irsa");
     assert_eq!(view["revision"], package.revision());
-    view.as_object_mut().unwrap().remove("revision");
+    view.as_object_mut()
+        .ok_or("IRSA view must be an object")?
+        .remove("revision");
     Ok(view)
 }
 
@@ -34,15 +36,15 @@ fn unavailable_or_corrupt_irsa_packets_have_due_reasons_and_sources_only() -> Te
         for cutoff in [due - 1, due] {
             let view = at(&schedule, &absent, cutoff)?;
             assert!(view == at(&schedule, &corrupt, cutoff)?);
-            let origin = view["events"][0]["mission"].as_str().unwrap();
+            let origin = view["events"][0]["mission"]
+                .as_str()
+                .ok_or("missing or invalid mission")?;
             assert!(origin.contains("Fink") && !origin.contains("IRSA"));
-            let d = view["events"][0]["detections"]
-                .as_array()
-                .unwrap()
+            let d = array(&view["events"][0], "detections")?
                 .iter()
                 .find(|row| row["candid"] == candid)
                 .ok_or("missing measurement")?;
-            let slots = d["cutouts"].as_array().unwrap();
+            let slots = array(d, "cutouts")?;
             assert_eq!(slots.len(), 3);
             for slot in slots {
                 assert_eq!(slot["provider"], "ZTF via IRSA");
@@ -51,10 +53,12 @@ fn unavailable_or_corrupt_irsa_packets_have_due_reasons_and_sources_only() -> Te
                         && slot["receivedAt"].is_null()
                         && slot["provenance"].is_null()
                 );
-                let url = slot["sourceUrl"].as_str().unwrap();
+                let url = slot["sourceUrl"]
+                    .as_str()
+                    .ok_or("missing or invalid sourceUrl")?;
                 assert!(url.starts_with("https://irsa.ipac.caltech.edu/"));
                 assert_eq!(url.contains(&format!("ztf_202603{day}")), cutoff == due);
-                let note = slot["note"].as_str().unwrap();
+                let note = slot["note"].as_str().ok_or("missing or invalid note")?;
                 assert!(note.contains("Unverified image"));
                 assert_eq!(note.contains("cutoff"), cutoff < due);
             }
@@ -73,18 +77,24 @@ fn irsa_requires_a_unique_eligible_measurement_and_exact_history_tokens() -> Tes
         .timestamp_millis();
     let check = |rows: &[_], candid: &str, ambiguous| -> TestResult<()> {
         let view = at(rows, &package, end)?;
-        let d = view["events"][0]["detections"]
-            .as_array()
-            .unwrap()
+        let d = array(&view["events"][0], "detections")?
             .iter()
             .find(|r| r["candid"] == candid)
             .ok_or("missing measurement")?;
         assert_eq!(d["inside"], true);
-        for slot in d["cutouts"].as_array().unwrap() {
+        for slot in array(d, "cutouts")? {
             assert!(slot["src"].is_null() && slot["provenance"].is_null());
-            assert!(!slot["sourceUrl"].as_str().unwrap().contains(".tar.gz"));
+            assert!(
+                !slot["sourceUrl"]
+                    .as_str()
+                    .ok_or("missing or invalid sourceUrl")?
+                    .contains(".tar.gz")
+            );
             assert_eq!(
-                slot["note"].as_str().unwrap().contains("ambiguous"),
+                slot["note"]
+                    .as_str()
+                    .ok_or("missing or invalid note")?
+                    .contains("ambiguous"),
                 ambiguous
             );
         }
@@ -158,12 +168,10 @@ fn irsa_real_packets_reject_swaps_and_keep_all_earlier_prefixes_cold() -> TestRe
             early.as_slice()
         })
     })?;
-    let due = [22, 26].map(|day| {
-        format!("2026-03-{day}T08:05:00Z")
-            .parse::<UtcTime>()
-            .unwrap()
-            .timestamp_millis()
-    });
+    let due = [
+        super::ms("2026-03-22T08:05:00Z")?,
+        super::ms("2026-03-26T08:05:00Z")?,
+    ];
     let end = at(&schedule, &full, due[1])?;
     let wrong = at(&schedule, &swapped, due[1])?;
     let prefix = reconstructed_at_first_release()?;
@@ -183,7 +191,7 @@ fn irsa_real_packets_reject_swaps_and_keep_all_earlier_prefixes_cold() -> TestRe
         );
         let historical = read_view(&schedule, Media::Irsa(&full), Some(&query))?;
         assert_eq!(
-            historical["events"].as_array().unwrap().len(),
+            array(&historical, "events")?.len(),
             usize::from(policy.starts_with("reconstruction"))
         );
         let body = historical.to_string();

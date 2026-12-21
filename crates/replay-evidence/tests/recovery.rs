@@ -113,11 +113,13 @@ fn a_damaged_generation_cannot_publish_a_workspace_or_replace_an_earlier_copy() 
         store.import_circular("2026-03-22T01:00:00Z".parse()?, BODY, None)?;
         drop(store);
         backup(&source, &backup_dir)?;
-        std::thread::scope(|scope| {
+        std::thread::scope(|scope| -> TestResult {
             let other = scope.spawn(|| restore(&backup_dir, &restored));
             let result = restore(&backup_dir, &restored);
-            assert_ne!(other.join().unwrap().is_ok(), result.is_ok());
-        });
+            let concurrent = other.join().map_err(|_| "concurrent restore panicked")?;
+            assert_ne!(concurrent.is_ok(), result.is_ok());
+            Ok(())
+        })?;
         for destination in [
             &source,
             &restored,

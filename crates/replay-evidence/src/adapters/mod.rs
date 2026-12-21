@@ -65,7 +65,7 @@ struct IdRow {
 /// ```compile_fail
 /// use replay_evidence::adapters::decode_candids;
 /// let parsed = serde_json::json!([{"i:candid": 3367316265315015017_u64}]);
-/// decode_candids(&parsed).unwrap();
+/// let _ = decode_candids(&parsed);
 /// ```
 pub fn decode_candids(bytes: &[u8]) -> serde_json::Result<Vec<String>> {
     let rows: Vec<Object<IdRow>> = serde_json::from_slice(bytes)?;
@@ -283,7 +283,7 @@ fn parse<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> Result<T, String> {
         .map_err(|e| format!("invalid fixture: {e}"))
 }
 
-fn decode(delivery: &Delivery<'_>, retries: Vec<UtcTime>) -> Result<Receipt, String> {
+fn decode(delivery: BorrowedDelivery<'_>, retries: Vec<UtcTime>) -> Result<Receipt, String> {
     decode_entry(
         delivery.request.clone(),
         delivery.bytes,
@@ -373,6 +373,20 @@ fn decode_evidence(
 }
 
 pub fn snapshot(schedule: &[Delivery<'_>], cutoff: UtcTime) -> Result<Snapshot, String> {
+    snapshot_from(
+        schedule.iter().map(|d| BorrowedDelivery {
+            received_at: d.received_at,
+            request: &d.request,
+            bytes: d.bytes,
+        }),
+        cutoff,
+    )
+}
+
+fn snapshot_from<'a>(
+    schedule: impl Iterator<Item = BorrowedDelivery<'a>>,
+    cutoff: UtcTime,
+) -> Result<Snapshot, String> {
     let entries = prefix(schedule, cutoff)
         .into_iter()
         .map(|(delivery, retries)| decode(delivery, retries))

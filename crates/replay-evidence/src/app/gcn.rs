@@ -3,6 +3,7 @@ pub use super::sync::{Failure, Mode, Progress, Validator};
 use super::{Rejection, bounded_decimal_id};
 use crate::core::UtcTime;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::time::Duration;
 
 pub const BATCH: usize = 10;
@@ -45,22 +46,29 @@ impl<'de> Deserialize<'de> for CircularRequest {
             version: Option<String>,
         }
         let tokens = Tokens::deserialize(input)?;
-        Self::new(&tokens.number, tokens.version.as_deref())
+        Self::from_tokens(Cow::Owned(tokens.number), tokens.version.map(Cow::Owned))
             .map_err(|_| serde::de::Error::custom("invalid Circular selection"))
     }
 }
 
 impl CircularRequest {
     pub fn new(number: &str, version: Option<&str>) -> Result<Self, Rejection> {
-        if !bounded_decimal_id(number) {
+        Self::from_tokens(Cow::Borrowed(number), version.map(Cow::Borrowed))
+    }
+
+    pub(crate) fn from_tokens(
+        number: Cow<'_, str>,
+        version: Option<Cow<'_, str>>,
+    ) -> Result<Self, Rejection> {
+        if !bounded_decimal_id(&number) {
             return Err(Rejection::InvalidCircularId);
         }
-        if version.is_some_and(|v| !bounded_decimal_id(v)) {
+        if version.as_deref().is_some_and(|v| !bounded_decimal_id(v)) {
             return Err(Rejection::InvalidVersion);
         }
         Ok(Self {
-            number: number.into(),
-            version: version.map(str::to_owned),
+            number: number.into_owned(),
+            version: version.map(Cow::into_owned),
         })
     }
 

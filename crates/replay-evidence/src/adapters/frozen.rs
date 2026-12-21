@@ -1,9 +1,9 @@
 //! Bridge the existing normalized fixtures to the same port as local imports.
 mod bounds;
-use super::{decode_evidence, snapshot};
+use super::{decode_evidence, snapshot_from};
 use crate::app::*;
 use crate::core::correlation::{Source, evaluate};
-use crate::core::{Angle, Delivery, Evidence, Snapshot, UtcTime};
+use crate::core::{Angle, BorrowedDelivery, Delivery, Evidence, Snapshot, UtcTime};
 use serde_json::{Value, json, value::RawValue};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,7 +48,7 @@ pub(super) fn replay(inputs: &[Input], cutoff: UtcTime) -> Result<Snapshot> {
     // wrappers add audit history only. Preserve every search response because
     // even an identical retry may be the first answer after a new request.
     let mut versions = BTreeSet::new();
-    let deliveries: Vec<_> = inputs
+    let deliveries = inputs
         .iter()
         .filter(|input| {
             input.received_at <= cutoff
@@ -56,9 +56,12 @@ pub(super) fn replay(inputs: &[Input], cutoff: UtcTime) -> Result<Snapshot> {
                     versions.insert((&doc.number, &doc.token, doc.edited_at, &doc.payload_sha256))
                 })
         })
-        .map(Input::delivery)
-        .collect();
-    snapshot(&deliveries, cutoff).map_err(|_| StoreError::InvalidRecord)
+        .map(|input| BorrowedDelivery {
+            received_at: input.received_at,
+            request: &input.request,
+            bytes: &input.bytes,
+        });
+    snapshot_from(deliveries, cutoff).map_err(|_| StoreError::InvalidRecord)
 }
 
 impl Pipeline for Frozen {

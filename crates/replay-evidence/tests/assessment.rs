@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 mod database;
 use database::{TestResult, with_scratch};
 
-fn at(second: u32) -> UtcTime {
-    format!("2026-03-22T09:00:{second:02}Z").parse().unwrap()
+fn at(second: u32) -> Result<UtcTime, chrono::ParseError> {
+    format!("2026-03-22T09:00:{second:02}Z").parse()
 }
 
 fn source(number: u32, version: u32, subject: &str, body: &str) -> Value {
@@ -15,7 +15,7 @@ fn source(number: u32, version: u32, subject: &str, body: &str) -> Value {
 
 fn import(store: &mut SqliteStore<Circulars>, second: u32, data: &Value) -> TestResult<String> {
     store
-        .import_circular(at(second), data.to_string().as_bytes(), None)?
+        .import_circular(at(second)?, data.to_string().as_bytes(), None)?
         .revision
         .ok_or_else(|| "missing fixture revision".into())
 }
@@ -49,7 +49,7 @@ fn a_withdrawal_removes_only_its_exact_support_and_the_pinned_history_survives()
                 "We withdraw the candidacy of ZTFtest in GCN 2 version 1.",
             ),
         )?;
-        let view = store.assessed_cases(&last, at(4), None)?;
+        let view = store.assessed_cases(&last, at(4)?, None)?;
         let changes = &view.assessment.decisions;
         assert_eq!(changes.len(), 4);
         assert_eq!(changes[1].support.len(), 2);
@@ -58,14 +58,14 @@ fn a_withdrawal_removes_only_its_exact_support_and_the_pinned_history_survives()
         assert_eq!(changes[2].withdrawals.len(), 1);
         assert_eq!(serde_json::to_value(changes[2].state)?, "supported");
         assert_eq!(serde_json::to_value(changes[3].state)?, "withdrawn");
-        assert_eq!(changes[3].at, at(4));
+        assert_eq!(changes[3].at, at(4)?);
         assert_eq!(changes[3].withdrawals.len(), 2);
         let reversal = import(
             &mut store,
             5,
             &source(4, 2, EVENT, "The withdrawal was in error."),
         )?;
-        let after = store.assessed_cases(&reversal, at(5), None)?.assessment;
+        let after = store.assessed_cases(&reversal, at(5)?, None)?.assessment;
         assert!(after.decisions.starts_with(changes));
         assert_eq!(after.decisions[4].state, Supported);
         assert_eq!(after.decisions[4].support[0].report, 1);
@@ -78,8 +78,8 @@ fn a_withdrawal_removes_only_its_exact_support_and_the_pinned_history_survives()
             [4]
         );
         assert_eq!(
-            store.assessed_cases(&first, at(1), None)?.assessment,
-            store.assessed_cases(&last, at(1), None)?.assessment
+            store.assessed_cases(&first, at(1)?, None)?.assessment,
+            store.assessed_cases(&last, at(1)?, None)?.assessment
         );
         Ok(())
     })
@@ -110,7 +110,7 @@ fn direct_discussion_changes_append_ids_and_effective_links_without_moving_old_c
             &discussion(3, 2, EVENT, NEIGHBOUR, "separate"),
         )?;
         let last = import(&mut store, 4, &discussion(3, 3, EVENT, NEIGHBOUR, "paired"))?;
-        let view = store.assessed_cases(&last, at(4), None)?.assessment;
+        let view = store.assessed_cases(&last, at(4)?, None)?.assessment;
         let events = &view.events;
         assert_eq!(events.len(), 6);
         assert_eq!(events[0].successors, [events[2].id.as_str()]);
@@ -118,7 +118,7 @@ fn direct_discussion_changes_append_ids_and_effective_links_without_moving_old_c
         assert_eq!(events[2].predecessors.len(), 2);
         assert_eq!(events[2].members, [EVENT, "GRB260321B"]);
         assert_eq!(events[2].opened_by, [2]);
-        assert_eq!(events[2].closed_at, Some(at(3)));
+        assert_eq!(events[2].closed_at, Some(at(3)?));
         assert_eq!(events[2].closed_by, [3]);
         assert_eq!(
             events[2].successors,
@@ -137,10 +137,10 @@ fn direct_discussion_changes_append_ids_and_effective_links_without_moving_old_c
                 .count(),
             2
         );
-        let earlier = store.assessed_cases(&grouped, at(2), None)?.assessment;
+        let earlier = store.assessed_cases(&grouped, at(2)?, None)?.assessment;
         assert_eq!(
             earlier,
-            store.assessed_cases(&last, at(2), None)?.assessment
+            store.assessed_cases(&last, at(2)?, None)?.assessment
         );
         assert!(earlier.events[2].successors.is_empty());
         assert_eq!(earlier.events[2].closed_at, None);
@@ -187,8 +187,8 @@ fn ties_overlap_and_scoped_denials_are_independent_of_simultaneous_receipt_order
             }
             import(&mut store, 2, &inputs[0])?;
             let last = import(&mut store, 3, &later)?;
-            let first = store.assessed_cases(&rev, at(2), None)?.assessment;
-            let actual = store.assessed_cases(&last, at(2), None)?.assessment;
+            let first = store.assessed_cases(&rev, at(2)?, None)?.assessment;
+            let actual = store.assessed_cases(&last, at(2)?, None)?.assessment;
             assert_eq!(first, actual);
             assert_eq!(actual.withheld_discussions.len(), 2);
             assert!(actual.events.iter().all(|e| e.members.len() == 1));
@@ -221,29 +221,29 @@ fn ties_overlap_and_scoped_denials_are_independent_of_simultaneous_receipt_order
 
 #[test]
 fn conflicting_or_unordered_editions_contest_the_pair_until_a_unique_correction() -> TestResult {
-    for version in [json!(2), json!(null)] {
+    for version in [Some(2), None] {
         with_scratch(|dir| {
             let mut store = SqliteStore::open(dir, Circulars)?;
             for text in [POSITIVE, "ZTFtest is not a candidate."] {
                 let mut claim = source(7, 2, EVENT, text);
-                claim["version"] = version.clone();
+                claim["version"] = version.into();
                 import(&mut store, 1, &claim)?;
             }
             import(&mut store, 2, &source(8, 1, EVENT, POSITIVE))?;
             let revision = import(&mut store, 3, &source(7, 3, EVENT, POSITIVE))?;
-            let view = store.assessed_cases(&revision, at(3), None)?.assessment;
+            let view = store.assessed_cases(&revision, at(3)?, None)?.assessment;
             let changes = &view.decisions;
             assert_eq!(changes[0].state, Disputed);
             assert_eq!(
                 changes[0].conflicts.iter().copied().collect::<Vec<_>>(),
                 [0, 1]
             );
-            assert_eq!(changes[1].at, at(2));
+            assert_eq!(changes[1].at, at(2)?);
             assert_eq!(changes[1].support.len(), 1);
             assert_eq!(changes[1].state, Disputed);
             assert_eq!(
                 changes[2].state,
-                if version.is_null() {
+                if version.is_none() {
                     Disputed
                 } else {
                     Supported
@@ -270,7 +270,7 @@ fn a_newer_conflict_on_another_target_does_not_restore_an_old_pair() -> TestResu
             3,
             &source(1, 2, EVENT, "ZTFother is not a candidate."),
         )?;
-        let view = store.assessed_cases(&revision, at(3), None)?.assessment;
+        let view = store.assessed_cases(&revision, at(3)?, None)?.assessment;
         let current = view
             .current
             .iter()
@@ -300,7 +300,7 @@ fn superseding_a_discussion_with_unrelated_text_still_cites_what_split_the_pair(
                 2,
                 &source(3, version, "Other", "No further information."),
             )?;
-            let view = store.assessed_cases(&last, at(2), None)?.assessment;
+            let view = store.assessed_cases(&last, at(2)?, None)?.assessment;
             assert_eq!(view.events[0].closed_by, expected);
             assert_eq!(view.events[0].successors.len(), 2);
             assert!(view.events[1..].iter().all(|e| e.opened_by == expected));

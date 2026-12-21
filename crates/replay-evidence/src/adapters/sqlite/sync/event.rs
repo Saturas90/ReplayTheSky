@@ -18,22 +18,24 @@ pub(super) struct Capture {
 }
 
 #[derive(Serialize)]
-struct Publication {
+struct Publication<Time = String> {
     serial: i64,
     complete: bool,
     outcome: String,
     witnesses: String,
-    last_success: Option<String>,
+    last_success: Option<Time>,
     assessment_limited: bool,
 }
 
-pub(super) struct Stored {
+// A refresh's initial row is sealed and published while its IDs can
+// still be borrowed. Detached receipts own theirs across run updates.
+pub(super) struct Stored<Id = String> {
     pub position: i64,
-    pub handle: String,
-    pub refresh: String,
+    pub handle: Id,
+    pub refresh: Id,
     pub parent: Option<String>,
-    pub revision: String,
-    pub report: String,
+    pub revision: Id,
+    pub report: Id,
     scope: String,
     pub received_at: String,
     pub query: Option<String>,
@@ -47,7 +49,11 @@ fn instant(text: &str) -> Result<UtcTime> {
     text.parse().map_err(|_| StoreError::InvalidRecord)
 }
 
-fn publication_seal(event: &str, state: &Publication, index: &str) -> Result<String> {
+fn publication_seal(
+    event: &str,
+    state: &Publication<impl Serialize>,
+    index: &str,
+) -> Result<String> {
     Ok(digest(&serde_json::to_vec(&(event, state, index))?))
 }
 
@@ -168,7 +174,7 @@ impl Stored {
 }
 
 impl Fink {
-    fn seal(&self, event: &Stored) -> Result<String> {
+    fn seal(&self, event: &Stored<impl Serialize>) -> Result<String> {
         Ok(digest(&serde_json::to_vec(&(
             event.position,
             &event.revision,
@@ -224,7 +230,7 @@ impl Fink {
         Ok(event)
     }
 
-    fn insert(&self, mut event: Stored) -> Result<Stored> {
+    fn insert<Id: Serialize + rusqlite::ToSql>(&self, mut event: Stored<Id>) -> Result<Stored<Id>> {
         // The workspace writer lock spans staging and publication.
         event.position = self.db.query_row(
             "SELECT COALESCE(MAX(position),0)+1 FROM events",
@@ -260,11 +266,11 @@ impl Fink {
         let tx = self.db.unchecked_transaction()?;
         let event = self.insert(Stored {
             position: 0,
-            revision: self.revision.clone(),
-            report: self.plan.scope.report_sha256.clone(),
+            revision: &self.revision,
+            report: &self.plan.scope.report_sha256,
             scope: serde_json::to_string(&self.plan.scope)?,
-            handle: run.refresh.clone(),
-            refresh: run.refresh.clone(),
+            handle: &run.refresh,
+            refresh: &run.refresh,
             parent: None,
             received_at: timestamp(at)?,
             query: None,
@@ -303,16 +309,23 @@ impl Fink {
         })
     }
 
-    pub(super) fn publish(&self, run: &Run, event: &Stored, done: bool) -> Result<()> {
+    pub(super) fn publish(
+        &self,
+        run: &Run,
+        event: &Stored<impl rusqlite::ToSql>,
+        done: bool,
+    ) -> Result<()> {
         let rows = indexed(run)?;
         let index = rows
             .iter()
             .map(|row| (row.row, &row.object_id, &row.candid))
             .collect::<Vec<_>>();
+        let previous: Option<String>;
         let last_success = if done {
-            Some(event.received_at.clone())
+            Some(&event.received_at)
         } else {
-            self.db
+            previous = self
+                .db
                 .query_row(
                     "SELECT received_at FROM events JOIN publications USING(handle)
                 WHERE revision=? AND report=? AND synthetic=? AND complete AND received_at<=?
@@ -325,7 +338,8 @@ impl Fink {
                     ],
                     |row| row.get(0),
                 )
-                .optional()?
+                .optional()?;
+            previous.as_ref()
         };
         let state = Publication {
             serial: self.db.query_row(

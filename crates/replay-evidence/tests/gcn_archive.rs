@@ -175,9 +175,20 @@ fn broken_entry_or_pagination_invalidates_the_page() {
     );
 }
 
+fn fixture_element<'a>(html: &'a str, open: &str, close: &str) -> Result<&'a str, String> {
+    let start = html
+        .find(open)
+        .ok_or_else(|| format!("missing {open} in archive fixture"))?;
+    let rest = &html[start..];
+    let end = rest
+        .find(close)
+        .ok_or_else(|| format!("missing {close} after {open}"))?;
+    Ok(&rest[..end + close.len()])
+}
+
 #[test]
-fn list_and_pager_must_share_one_archive_container() {
-    let list = &INDEX[INDEX.find("<ol>").unwrap()..INDEX.find("</ol>").unwrap() + 5];
+fn list_and_pager_must_share_one_archive_container() -> Result<(), String> {
+    let list = fixture_element(INDEX, "<ol>", "</ol>")?;
     let unrelated = list.replace("782", "444");
     let before_main = INDEX
         .replace(list, "")
@@ -203,12 +214,13 @@ fn list_and_pager_must_share_one_archive_container() {
     ] {
         assert!(parse_page(First, html.as_bytes()).is_err());
     }
+    Ok(())
 }
 
 #[test]
-fn non_results_cannot_supply_a_missing_or_partial_list() -> Result<(), ArchiveError> {
-    let list = &INDEX[INDEX.find("<ol>").unwrap()..INDEX.find("</ol>").unwrap() + 5];
-    let first = &list[list.find("<li").unwrap()..list.find("</li>").unwrap() + 5];
+fn non_results_cannot_supply_a_missing_or_partial_list() -> Result<(), String> {
+    let list = fixture_element(INDEX, "<ol>", "</ol>")?;
+    let first = fixture_element(list, "<li", "</li>")?;
     let spare = first.replace("782", "444");
     for replacement in [
         String::new(),
@@ -246,8 +258,9 @@ fn non_results_cannot_supply_a_missing_or_partial_list() -> Result<(), ArchiveEr
         ),
     );
     assert_eq!(
-        parse_page(First, INDEX.as_bytes())?,
-        parse_page(First, extra.as_bytes())?
+        parse_page(First, INDEX.as_bytes()).map_err(|e| format!("archive fixture: {e:?}"))?,
+        parse_page(First, extra.as_bytes())
+            .map_err(|e| format!("archive with unrelated elements: {e:?}"))?
     );
     Ok(())
 }

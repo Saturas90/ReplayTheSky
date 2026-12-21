@@ -167,17 +167,17 @@ fn timing(start: Option<Tai>, times: &[Option<Tai>]) -> Timing {
     }
 }
 
-pub(super) struct Context<'a> {
+pub(super) struct Context<'a, 'scope> {
     pub at: UtcTime,
     pub reports: &'a [Report],
-    pub scopes: &'a [Scope],
+    pub scopes: &'scope [Scope],
     pub status: &'a [Status],
     pub leaders: &'a BTreeSet<usize>,
     pub trigger_reports: &'a [usize],
     pub analysis: &'a Analysis,
 }
 
-impl Context<'_> {
+impl Context<'_, '_> {
     pub fn observe(
         &self,
         pair: &mut Decision,

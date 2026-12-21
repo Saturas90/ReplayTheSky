@@ -3,21 +3,27 @@ use crate::core::lookup::{Circle, ObjectId};
 use crate::{adapters::https::permitted, app::MAX_DATA_BYTES};
 use http::Response as Wire;
 
-fn receive(builder: http::response::Builder, bytes: Vec<u8>, conditional: bool) -> Reply {
-    let now = "2026-03-22T04:35:00Z".parse::<UtcTime>().unwrap();
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn receive(
+    builder: http::response::Builder,
+    bytes: Vec<u8>,
+    conditional: bool,
+) -> TestResult<Reply> {
+    let now = "2026-03-22T04:35:00Z".parse::<UtcTime>()?;
     let validator = Validator::ETag(r#""abc""#.into());
-    run(
+    Ok(run(
         Duration::from_secs(10),
         response_body(
-            builder.body(bytes).unwrap().into(),
+            builder.body(bytes)?.into(),
             conditional.then_some(&validator),
             now,
         ),
-    )
+    ))
 }
 
 #[test]
-fn rejects_special_destinations_and_never_uses_an_alternate_port() {
+fn rejects_special_destinations_and_never_uses_an_alternate_port() -> TestResult {
     for addr in [
         "0.9.9.9:443",
         "10.3.2.1:443",
@@ -43,19 +49,21 @@ fn rejects_special_destinations_and_never_uses_an_alternate_port() {
         "[64:ff9b::a00:1]:443",
         "8.8.8.8:80",
     ] {
-        assert!(!permitted(&addr.parse().unwrap()), "{addr}");
+        assert!(!permitted(&addr.parse()?), "{addr}");
     }
-    assert!(permitted(&"8.8.8.8:443".parse().unwrap()));
+    assert!(permitted(&"8.8.8.8:443".parse()?));
+    Ok(())
 }
 
 #[test]
-fn exact_query_and_scoped_validator_on_the_fixed_https_authority() -> reqwest::Result<()> {
+fn exact_query_and_scoped_validator_on_the_fixed_https_authority() -> TestResult {
     let client = Client::builder().no_proxy().build()?;
     let cone = Lookup::Cone(Circle {
         centre_deg: ["14.00000000000000001".into(), "-2".into()],
         radius_arcsec: "10".into(),
     });
-    let req = get(&client, &cone, Some(&Validator::ETag(r#"W/"abc""#.into()))).unwrap();
+    let req = get(&client, &cone, Some(&Validator::ETag(r#"W/"abc""#.into())))
+        .map_err(|why| format!("failed to build Fink request: {why:?}"))?;
     assert_eq!(
         req.url().as_str(),
         "https://api.ztf.fink-portal.org/api/v1/conesearch?ra=14.00000000000000001&dec=-2&radius=10&output-format=json"
@@ -70,7 +78,7 @@ fn exact_query_and_scoped_validator_on_the_fixed_https_authority() -> reqwest::R
         &history,
         Some(&Validator::LastModified(date.into())),
     )
-    .unwrap();
+    .map_err(|why| format!("failed to build Fink request: {why:?}"))?;
     assert_eq!(req.headers()[IF_MODIFIED_SINCE], date);
     assert_eq!(req.url().path(), "/api/v1/objects");
     let pairs: std::collections::BTreeMap<_, _> = req.url().query_pairs().collect();
@@ -94,7 +102,7 @@ fn exact_query_and_scoped_validator_on_the_fixed_https_authority() -> reqwest::R
 }
 
 #[test]
-fn statuses_and_retry_delays_are_preserved_without_replaying_provider_content() {
+fn statuses_and_retry_delays_are_preserved_without_replaying_provider_content() -> TestResult {
     for (status, reason) in [
         (202, Failure::Pending),
         (206, Failure::Format),
@@ -115,7 +123,7 @@ fn statuses_and_retry_delays_are_preserved_without_replaying_provider_content() 
                 .header(RETRY_AFTER, "120"),
             b"private".to_vec(),
             false,
-        );
+        )?;
         let Reply::Failed {
             reason: actual,
             retry_after,
@@ -126,8 +134,8 @@ fn statuses_and_retry_delays_are_preserved_without_replaying_provider_content() 
         assert_eq!(actual, reason, "{status}");
         if reason.transient() {
             assert_eq!(
-                retry_after.unwrap(),
-                "2026-03-22T04:37:00Z".parse::<UtcTime>().unwrap()
+                retry_after,
+                Some("2026-03-22T04:37:00Z".parse::<UtcTime>()?)
             );
         }
     }
@@ -137,11 +145,11 @@ fn statuses_and_retry_delays_are_preserved_without_replaying_provider_content() 
             .header(RETRY_AFTER, "Sun, 22 Mar 2026 04:38:00 GMT"),
         vec![],
         false,
-    );
-    let expected = "2026-03-22T04:38:00Z".parse::<UtcTime>().unwrap();
+    )?;
+    let expected = "2026-03-22T04:38:00Z".parse::<UtcTime>()?;
     assert!(matches!(reply, Reply::Failed {retry_after:Some(at),..} if at == expected));
     assert!(matches!(
-        receive(Wire::builder().status(304), vec![], true),
+        receive(Wire::builder().status(304), vec![], true)?,
         Reply::NotModified
     ));
     assert!(matches!(
@@ -149,21 +157,22 @@ fn statuses_and_retry_delays_are_preserved_without_replaying_provider_content() 
             Wire::builder().status(304).header(ETAG, r#""other""#),
             vec![],
             true
-        ),
+        )?,
         Reply::Failed {
             reason: Failure::Format,
             ..
         }
     ));
+    Ok(())
 }
 
 #[test]
-fn next_link_marks_even_an_empty_page_as_incomplete_without_following_it() {
+fn next_link_marks_even_an_empty_page_as_incomplete_without_following_it() -> TestResult {
     let unrelated = Wire::builder()
         .header(CONTENT_TYPE, "application/json")
         .header(LINK, r#"<a;rel=next;v>; rel="prev"; title="a;rel=next;v""#);
     assert!(matches!(
-        receive(unrelated, b"[]".to_vec(), false),
+        receive(unrelated, b"[]".to_vec(), false)?,
         Reply::Page {
             state: PageState::Last,
             ..
@@ -177,7 +186,7 @@ fn next_link_marks_even_an_empty_page_as_incomplete_without_following_it() {
             .header(CONTENT_TYPE, "application/json")
             .header(LINK, r#"<a>; rel="self""#)
             .header(LINK, next);
-        assert!(matches!(receive(response, b"[]".to_vec(), false),
+        assert!(matches!(receive(response, b"[]".to_vec(), false)?,
             Reply::Page {state:PageState::Truncated,bytes,..} if bytes==b"[]"));
         // Even the original validator cannot prove that the old complete
         // representation covers a newly advertised continuation.
@@ -187,17 +196,18 @@ fn next_link_marks_even_an_empty_page_as_incomplete_without_following_it() {
             .header(LINK, r#"<a>; rel="self""#)
             .header(LINK, next);
         assert!(matches!(
-            receive(revalidated, vec![], true),
+            receive(revalidated, vec![], true)?,
             Reply::Failed {
                 reason: Failure::Format,
                 ..
             }
         ));
     }
+    Ok(())
 }
 
 #[test]
-fn accepts_only_bounded_identity_json_and_keeps_raw_tokens() {
+fn accepts_only_bounded_identity_json_and_keeps_raw_tokens() -> TestResult {
     let builder = || Wire::builder().header(CONTENT_TYPE, "application/json; charset=utf-8");
     for invalid in [
         builder().header(CONTENT_ENCODING, "gzip"),
@@ -210,7 +220,7 @@ fn accepts_only_bounded_identity_json_and_keeps_raw_tokens() {
         Wire::builder().header(CONTENT_TYPE, "application/json; charset=utf-16"),
     ] {
         assert!(matches!(
-            receive(invalid, b"[]".to_vec(), false),
+            receive(invalid, b"[]".to_vec(), false)?,
             Reply::Failed {
                 reason: Failure::Format,
                 ..
@@ -218,7 +228,7 @@ fn accepts_only_bounded_identity_json_and_keeps_raw_tokens() {
         ));
     }
     assert!(matches!(
-        receive(builder(), vec![0; MAX_DATA_BYTES + 1], false),
+        receive(builder(), vec![0; MAX_DATA_BYTES + 1], false)?,
         Reply::Failed {
             reason: Failure::Oversize,
             ..
@@ -226,7 +236,7 @@ fn accepts_only_bounded_identity_json_and_keeps_raw_tokens() {
     ));
     let mut data = br#"[{"i:candid":3367316265315015017}]"#.to_vec();
     data.resize(MAX_DATA_BYTES, b' ');
-    let reply = receive(builder().header(ETAG, r#""abc""#), data, false);
+    let reply = receive(builder().header(ETAG, r#""abc""#), data, false)?;
     let Reply::Page {
         bytes,
         synthetic: None,
@@ -239,6 +249,7 @@ fn accepts_only_bounded_identity_json_and_keeps_raw_tokens() {
     assert_eq!(bytes.len(), MAX_DATA_BYTES);
     assert!(bytes.starts_with(br#"[{"i:candid":3367316265315015017}]"#));
     assert_eq!(tag, r#""abc""#);
+    Ok(())
 }
 
 /// No Content-Length. Stall after the first chunk or cross the byte limit.

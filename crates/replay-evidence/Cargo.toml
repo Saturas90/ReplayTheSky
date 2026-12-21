@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[lints.clippy]
+unwrap_used = "deny"
+redundant_clone = "deny"
+
 [dependencies]
 apache-avro = "=0.23.0"
 chrono = { version = "0.4", default-features = false, features = ["std", "serde"] }

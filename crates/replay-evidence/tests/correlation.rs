@@ -6,8 +6,9 @@ use replay_evidence::adapters::{case_a, snapshot};
 use replay_evidence::core::correlation::{Assessment, MentionState, evaluate};
 use replay_evidence::core::{Delivery, Request, UtcTime};
 
-fn at(s: &str) -> UtcTime {
-    s.parse().unwrap()
+fn at(s: &str) -> Result<UtcTime, String> {
+    s.parse()
+        .map_err(|error| format!("invalid fixture time {s}: {error}"))
 }
 
 #[test]
@@ -49,17 +50,17 @@ fn assert_pilot_paths(
     expected_distance: f64,
 ) -> Result<(), String> {
     use replay_evidence::core::correlation::{ConeStatus, HistoryCause, PhysicalIdentity, Timing};
-    let evidence = snapshot(input, at(ANSWER) - TimeDelta::nanoseconds(1))?;
+    let evidence = snapshot(input, at(ANSWER)? - TimeDelta::nanoseconds(1))?;
     let before = evaluate(&evidence);
     let search = before
         .cones
         .iter()
         .find(|cone| cone.position.approximate)
-        .unwrap();
+        .ok_or("missing approximate cone")?;
     assert!(matches!(&search.status, ConeStatus::Search { replies, .. } if replies.is_empty()));
     assert!(before.candidates.is_empty());
 
-    let evidence = snapshot(input, at(ANSWER))?;
+    let evidence = snapshot(input, at(ANSWER)?)?;
     let first = evaluate(&evidence);
     let [proposal] = first.candidates.as_slice() else {
         panic!("{first:?}")
@@ -78,7 +79,7 @@ fn assert_pilot_paths(
     assert_eq!(reason.history_replies.len(), 1);
     assert!(proposal.limits.contains(&"optical-error-unknown"));
 
-    let evidence = snapshot(input, at(REPORT))?;
+    let evidence = snapshot(input, at(REPORT)?)?;
     let later = evaluate(&evidence);
     let [supported] = later.candidates.as_slice() else {
         panic!("{later:?}")
@@ -154,7 +155,7 @@ fn announcement_and_measurement_supply_separate_reasons_with_renamed_and_shifted
     renamed_schedule.reverse();
     // The RA offset contributes less than 0.001 arcsec to this near-meridian case.
     assert_pilot_paths(&renamed_schedule, "ZTFcontrol", "0000123", "84848", 4.68)?;
-    let mut normalized = snapshot(&renamed_schedule, at(REPORT))?;
+    let mut normalized = snapshot(&renamed_schedule, at(REPORT)?)?;
     let expected = serde_json::to_value(evaluate(&normalized))?;
     let mut output = Vec::new();
     support::cli::run(
@@ -166,10 +167,10 @@ fn announcement_and_measurement_supply_separate_reasons_with_renamed_and_shifted
     assert_eq!(wire["evaluation"], expected);
     let refined = wire["evaluation"]["cones"]
         .as_array()
-        .unwrap()
+        .ok_or("expected cone array in evaluation")?
         .iter()
         .find(|cone| cone["origin"] == "GCN/75757/FXT")
-        .unwrap();
+        .ok_or("missing renamed FXT search")?;
     let scope = &refined["status"]["search"];
     assert_eq!(
         scope["centreDegDecimal"],
@@ -188,10 +189,10 @@ fn named_path_checks_the_full_half_open_bin_and_scoped_history()
     let mut source = case_a::pilot();
     let report = source.remove(4);
     let mut history = source[3].clone();
-    history.received_at = at(REPORT) + TimeDelta::seconds(1);
+    history.received_at = at(REPORT)? + TimeDelta::seconds(1);
     let pending_input = [report, history];
-    let evidence = snapshot(&pending_input, at(REPORT))?;
-    let [report, history] = pending_input;
+    let evidence = snapshot(&pending_input, at(REPORT)?)?;
+    let [mut report, mut history] = pending_input;
     let pending = evaluate(&evidence);
     assert!(pending.cones.is_empty());
     assert!(pending.candidates.is_empty());
@@ -199,6 +200,8 @@ fn named_path_checks_the_full_half_open_bin_and_scoped_history()
     assert_eq!(pending.histories[0].object_id, OBJECT);
     assert!(pending.histories[0].replies.is_empty());
 
+    // Each variant owns the same request keys for the duration of snapshot().
+    // Move them back before the temporary response bytes go out of scope.
     for (time, complete, filter, mag, state) in [
         ("07:35:24.500", true, 1, 19.699, MentionState::Attached),
         (
@@ -245,12 +248,18 @@ fn named_path_checks_the_full_half_open_bin_and_scoped_history()
             bytes["completeBinUtc"] = serde_json::json!("2026-03-22T07:35:24Z");
         }
         let bytes = serde_json::to_vec(&bytes)?;
-        let reply = Delivery {
-            bytes: &bytes,
-            ..history.clone()
-        };
-        let cutoff = reply.received_at;
-        let evidence = snapshot(&[report.clone(), reply], cutoff)?;
+        let input = [
+            Delivery {
+                bytes: report.bytes,
+                ..report
+            },
+            Delivery {
+                bytes: &bytes,
+                ..history
+            },
+        ];
+        let evidence = snapshot(&input, history.received_at)?;
+        [report.request, history.request] = input.map(|entry| entry.request);
         let result = evaluate(&evidence);
         assert_eq!(result.mentions[0].state, state, "{time}");
         if state == MentionState::Attached {
@@ -280,14 +289,15 @@ fn named_path_checks_the_full_half_open_bin_and_scoped_history()
         let input = [
             Delivery {
                 bytes: shifted.as_bytes(),
-                ..report.clone()
+                ..report
             },
             Delivery {
                 bytes: &bytes,
-                ..history.clone()
+                ..history
             },
         ];
         let evidence = snapshot(&input, history.received_at)?;
+        [report.request, history.request] = input.map(|entry| entry.request);
         assert_eq!(evaluate(&evidence).mentions[0].state, state, "{time}");
     }
 
@@ -297,7 +307,7 @@ fn named_path_checks_the_full_half_open_bin_and_scoped_history()
         ..history.clone()
     };
     let retried = [report, source.remove(3), history, retry];
-    let early = snapshot(&retried, at(REPORT))?;
+    let early = snapshot(&retried, at(REPORT)?)?;
     let early = evaluate(&early);
     assert_eq!(early.mentions[0].state, MentionState::Unresolved);
     assert!(early.detections.is_empty());
@@ -353,9 +363,9 @@ fn expands_every_scoped_cone_object_and_ignores_out_of_scope_replies()
     input.push(Delivery {
         bytes: second.as_bytes(),
         request: Request::History("ZTFcontrol".into()),
-        received_at: at(ANSWER),
+        received_at: at(ANSWER)?,
     });
-    let evidence = snapshot(&input, at(ANSWER))?;
+    let evidence = snapshot(&input, at(ANSWER)?)?;
     let result = evaluate(&evidence);
     assert_eq!(result.histories.len(), 2);
     assert_eq!(result.candidates.len(), 2);
@@ -368,10 +378,10 @@ fn expands_every_scoped_cone_object_and_ignores_out_of_scope_replies()
             .all(|c| c.assessment == Assessment::Proposed)
     );
 
-    let mut disputed = input.clone();
+    let mut disputed = input;
     disputed[4].bytes = conflicting.as_bytes();
     disputed.push(report);
-    let evidence = snapshot(&disputed, at(REPORT))?;
+    let evidence = snapshot(&disputed, at(REPORT)?)?;
     let result = evaluate(&evidence);
     assert_eq!(result.mentions[0].state, MentionState::ConflictingDetection);
     assert_eq!(result.detections[0].conflicting_object_ids, ["ZTFcontrol"]);
@@ -386,16 +396,16 @@ fn expands_every_scoped_cone_object_and_ignores_out_of_scope_replies()
 
     // The positions differ in the source and collapse to the same binary RA.
     let shifted =
-        std::str::from_utf8(input[3].bytes)?.replace("149.9287041", "149.92870410000000001");
+        std::str::from_utf8(disputed[3].bytes)?.replace("149.9287041", "149.92870410000000001");
     disputed[4].bytes = second.as_bytes();
     disputed.insert(
         5,
         Delivery {
             bytes: shifted.as_bytes(),
-            ..input[3].clone()
+            ..disputed[3].clone()
         },
     );
-    let evidence = snapshot(&disputed, at(REPORT))?;
+    let evidence = snapshot(&disputed, at(REPORT)?)?;
     let result = evaluate(&evidence);
     assert_eq!(result.detections[0].variants.len(), 2);
     assert_eq!(result.mentions[0].state, MentionState::ConflictingDetection);
@@ -404,7 +414,7 @@ fn expands_every_scoped_cone_object_and_ignores_out_of_scope_replies()
         .candidates
         .iter()
         .find(|c| c.detection.object_id == OBJECT)
-        .unwrap();
+        .ok_or("missing shifted candidate")?;
     assert_eq!(shifted_candidate.assessment, Assessment::Disputed);
     assert!(shifted_candidate.explicit_reports.is_empty());
 
@@ -420,9 +430,11 @@ fn expands_every_scoped_cone_object_and_ignores_out_of_scope_replies()
         ),
     ]
     .map(|(from, to)| combo.replace(from, to));
+    let mut input = disputed;
+    input.truncate(5);
     for wrong in &mismatches {
         input[2].bytes = wrong.as_bytes();
-        let evidence = snapshot(&input, at(ANSWER))?;
+        let evidence = snapshot(&input, at(ANSWER)?)?;
         let result = evaluate(&evidence);
         assert!(result.histories.is_empty());
         assert!(result.detections.is_empty());
@@ -439,11 +451,6 @@ fn all_derived_outputs_respect_the_received_prefix() -> Result<(), String> {
             change.received_at - TimeDelta::nanoseconds(1),
             change.received_at,
         ] {
-            let removed: Vec<_> = input
-                .iter()
-                .filter(|d| d.received_at <= cutoff)
-                .cloned()
-                .collect();
             let mut altered = input.clone();
             for delivery in &mut altered {
                 if delivery.received_at > cutoff {
@@ -454,10 +461,12 @@ fn all_derived_outputs_respect_the_received_prefix() -> Result<(), String> {
             altered.reverse();
             let cold = snapshot(&input, cutoff)?;
             let expected = evaluate(&cold);
-            for schedule in [&removed, &altered] {
-                let snapshot = snapshot(schedule, cutoff)?;
-                assert_eq!(evaluate(&snapshot), expected);
-            }
+            let changed = snapshot(&altered, cutoff)?;
+            assert_eq!(evaluate(&changed), expected);
+            altered.reverse();
+            altered.retain(|d| d.received_at <= cutoff);
+            let removed = snapshot(&altered, cutoff)?;
+            assert_eq!(evaluate(&removed), expected);
         }
     }
     Ok(())
@@ -469,7 +478,12 @@ fn cone_requests_require_a_supported_localization_and_respect_the_exact_radius_c
     use replay_evidence::core::correlation::ConeStatus;
 
     let mut source = case_a::pilot();
-    for (from, to, reason) in [
+    let mut initial = source.remove(0);
+    let marker = r#""instrument": "FXT""#;
+    let (before, fxt) = std::str::from_utf8(initial.bytes)?
+        .split_once(marker)
+        .ok_or("missing FXT marker")?;
+    for &(ref wire, to, reason) in &[
         (r#""radiusArcsec": 20"#, r#""radiusArcsec": 20"#, None),
         (
             r#""radiusArcsec": 20"#,
@@ -496,25 +510,22 @@ fn cone_requests_require_a_supported_localization_and_respect_the_exact_radius_c
             r#""shape": "probability-map""#,
             Some("Only a circle is supported"),
         ),
-    ] {
-        let marker = r#""instrument": "FXT""#;
-        let (before, fxt) = std::str::from_utf8(source[0].bytes)?
-            .split_once(marker)
-            .ok_or("missing FXT marker")?;
-        let wire = format!("{before}{marker}{}", fxt.replace(from, to));
-        let evidence = snapshot(
-            &[Delivery {
-                bytes: wire.as_bytes(),
-                ..source[0].clone()
-            }],
-            source[0].received_at,
-        )?;
+    ]
+    .map(|(from, to, reason)| {
+        (
+            format!("{before}{marker}{}", fxt.replace(from, to)),
+            to,
+            reason,
+        )
+    }) {
+        initial.bytes = wire.as_bytes();
+        let evidence = snapshot(std::slice::from_ref(&initial), initial.received_at)?;
         let evaluation = evaluate(&evidence);
         let wxt = evaluation
             .cones
             .iter()
             .find(|cone| cone.position.instrument == "WXT")
-            .unwrap();
+            .ok_or("missing WXT position")?;
         assert!(matches!(
             wxt.status,
             ConeStatus::Deferred("The radius exceeds 20 arcsec")
@@ -523,7 +534,7 @@ fn cone_requests_require_a_supported_localization_and_respect_the_exact_radius_c
             .cones
             .iter()
             .find(|cone| cone.position.instrument == "FXT")
-            .unwrap();
+            .ok_or("missing FXT position")?;
         match reason {
             Some(expected) => assert!(
                 matches!(fxt.status, ConeStatus::Deferred(actual) if expected == actual),
@@ -540,9 +551,9 @@ fn cone_requests_require_a_supported_localization_and_respect_the_exact_radius_c
         }
     }
 
-    let wire = std::str::from_utf8(source[1].bytes)?
+    let wire = std::str::from_utf8(source[0].bytes)?
         .replace(r#""frame": "J2000""#, r#""frame": "unrecognized""#);
-    let mut report = source.remove(1);
+    let mut report = source.remove(0);
     report.bytes = wire.as_bytes();
     let evidence = snapshot(std::slice::from_ref(&report), report.received_at)?;
     let result = evaluate(&evidence);
@@ -624,7 +635,7 @@ fn spherical_comparisons_cover_the_seam_poles_and_near_antipodes()
                 ..source[3].clone()
             },
         ];
-        let evidence = snapshot(&input, at(ANSWER))?;
+        let evidence = snapshot(&input, at(ANSWER)?)?;
         let evaluation = evaluate(&evidence);
         let comparison = &evaluation.candidates[0].spatial[0];
         Ok((

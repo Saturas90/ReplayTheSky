@@ -13,16 +13,17 @@ fn query(page: ArchivePage) -> String {
 }
 
 pub fn request_url(request: &Request) -> String {
-    let base = format!("https://{GCN_HOST}/circulars");
     match request {
-        Request::Archive(page) => format!("{base}?{}", query(*page)),
-        Request::Circular(document) => {
-            let id = document.number();
-            match document.version() {
-                Some(version) => format!("{base}/{id}/{version}.json"),
-                None => format!("{base}/{id}.json"),
-            }
-        }
+        Request::Archive(page) => format!("https://{GCN_HOST}/circulars?{}", query(*page)),
+        Request::Circular(document) => circular_url(document),
+    }
+}
+
+pub(crate) fn circular_url(document: &CircularRequest) -> String {
+    let id = document.number();
+    match document.version() {
+        Some(version) => format!("https://{GCN_HOST}/circulars/{id}/{version}.json"),
+        None => format!("https://{GCN_HOST}/circulars/{id}.json"),
     }
 }
 

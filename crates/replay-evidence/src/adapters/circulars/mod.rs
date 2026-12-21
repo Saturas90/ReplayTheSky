@@ -140,11 +140,13 @@ fn replay_with(
     // Rebuild conflicts from eligible payloads using the store's M2 scope.
     // Non-receipt clocks have already selected and verified the version
     // prefix before opening any files. Recheck each date against its bytes.
-    let eligible = inputs
-        .iter()
-        .filter(|i| clock != ReportClock::Received || i.received_at <= cutoff);
+    let eligible = || {
+        inputs
+            .iter()
+            .filter(|i| clock != ReportClock::Received || i.received_at <= cutoff)
+    };
     let mut variants = BTreeMap::<_, BTreeSet<_>>::new();
-    for (index, input) in eligible.clone().enumerate() {
+    for (index, input) in eligible().enumerate() {
         source_budget = source_budget
             .checked_sub(input.bytes.len())
             .ok_or(StoreError::EvaluationTooLarge)?;
@@ -157,7 +159,7 @@ fn replay_with(
             .or_default()
             .insert(&doc.payload_sha256);
     }
-    for input in eligible {
+    for input in eligible() {
         let doc = input.document.as_ref().ok_or(StoreError::InvalidRecord)?;
         if !versions.insert((&doc.number, &doc.payload_sha256)) {
             continue;

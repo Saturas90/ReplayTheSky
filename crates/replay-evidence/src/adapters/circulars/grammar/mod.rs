@@ -19,13 +19,25 @@ struct Token<'a> {
     end: usize,
 }
 
-struct Clause<'a> {
-    field: &'static str,
-    source: &'a str,
-    words: &'a [Token<'a>],
+impl Token<'_> {
+    fn subject(self, field: &'static str) -> Span {
+        Span {
+            field,
+            role: "subject",
+            start: self.start,
+            end: self.end,
+            text: self.text.into(),
+        }
+    }
 }
 
-impl Clause<'_> {
+struct Clause<'a, 'words> {
+    field: &'static str,
+    source: &'a str,
+    words: &'words [Token<'a>],
+}
+
+impl Clause<'_, '_> {
     fn word(&self, n: usize) -> &str {
         self.words.get(n).map_or("", |token| token.text)
     }
@@ -83,20 +95,20 @@ struct Extractor {
 }
 
 #[derive(Default)]
-struct Scope {
-    object: Option<Span>,
+struct Scope<'a> {
+    object: Option<Token<'a>>,
     ambiguous: bool,
 }
 
-impl Scope {
-    fn add(&mut self, subject: Span) {
-        if self.object.as_ref().is_some_and(|s| s.text != subject.text) {
+impl<'a> Scope<'a> {
+    fn add(&mut self, subject: Token<'a>) {
+        if self.object.is_some_and(|s| s.text != subject.text) {
             self.ambiguous = true;
         }
         self.object = Some(subject);
     }
-    fn single(&self) -> Option<&Span> {
-        self.object.as_ref().filter(|_| !self.ambiguous)
+    fn single(&self) -> Option<Token<'a>> {
+        self.object.filter(|_| !self.ambiguous)
     }
 }
 
@@ -231,7 +243,7 @@ impl Extractor {
         Ok(())
     }
 
-    fn references(&mut self, c: &Clause<'_>) -> Result<(), Rejection> {
+    fn references(&mut self, c: &Clause<'_, '_>) -> Result<(), Rejection> {
         for i in 0..c.words.len() {
             let Some(first) = citation_number(c, i) else {
                 continue;
@@ -251,7 +263,12 @@ impl Extractor {
         Ok(())
     }
 
-    fn clause(&mut self, c: &Clause<'_>, quoted: bool, scope: &mut Scope) -> Result<(), Rejection> {
+    fn clause<'a>(
+        &mut self,
+        c: &Clause<'a, '_>,
+        quoted: bool,
+        scope: &mut Scope<'a>,
+    ) -> Result<(), Rejection> {
         self.clauses += 1;
         if self.clauses > 4096 {
             return Err(Rejection::TooLarge);
@@ -305,7 +322,7 @@ impl Extractor {
         if let Some(&i) = objects.first() {
             let prior_candidate = scope.single().is_some()
                 && self.claims.last().is_some_and(|r| r.kind == "proposed");
-            let subject = c.span("subject", i, i);
+            let token = c.words[i];
             let predicate: Vec<_> = c
                 .words
                 .iter()
@@ -331,13 +348,13 @@ impl Extractor {
                 if negative {
                     scope.ambiguous = true;
                 } else {
-                    scope.add(subject.clone());
+                    scope.add(token);
                 }
                 let mut reading = label(kind, c.word(i), c.passage());
-                reading.context.push(subject);
+                reading.context.push(token.subject(c.field));
                 return self.push(reading);
             }
-            scope.add(subject);
+            scope.add(token);
         }
 
         if c.field == "body"
@@ -381,7 +398,7 @@ impl Extractor {
     }
 }
 
-fn citation_number(c: &Clause<'_>, marker: usize) -> Option<usize> {
+fn citation_number(c: &Clause<'_, '_>, marker: usize) -> Option<usize> {
     if !matches!(c.word(marker), "GCN" | "GCNs") {
         return None;
     }
@@ -394,7 +411,7 @@ fn citation_number(c: &Clause<'_>, marker: usize) -> Option<usize> {
 
 // A comparison can end a list only when its connector leads directly
 // to another numbered citation. A word like "similar" can modify a count.
-fn citation_comparison(c: &Clause<'_>, at: usize) -> bool {
+fn citation_comparison(c: &Clause<'_, '_>, at: usize) -> bool {
     let target = match c.word(at).to_ascii_lowercase().as_str() {
         "vs" | "vs." | "versus" | "like" | "unlike" => at + 1,
         "compared" if c.word(at + 1).eq_ignore_ascii_case("with") => at + 2,
@@ -407,7 +424,7 @@ fn citation_comparison(c: &Clause<'_>, at: usize) -> bool {
 // The marker identifies the first number. Validate each comma-delimited
 // continuation as a whole before emitting any of it. "3 and 4 sources"
 // shares one noun, just as "3 and 4%" shares one unit.
-fn citation_end(c: &Clause<'_>, marker: usize, first: usize) -> usize {
+fn citation_end(c: &Clause<'_, '_>, marker: usize, first: usize) -> usize {
     // The report subject may follow a comparison heading. A citation in
     // a prepositional phrase can instead precede a numeric subject, as
     // in "Of the sources in GCNs ..., 5 and 6 agree".
@@ -559,7 +576,7 @@ pub(in crate::adapters) fn object(token: &str) -> bool {
     })
 }
 
-fn event(c: &Clause<'_>, i: usize) -> Option<(String, usize)> {
+fn event(c: &Clause<'_, '_>, i: usize) -> Option<(String, usize)> {
     let name = c.word(i);
     let (prefix, token, last) = if name == "GRB" {
         ("GRB", c.word(i + 1), i + 1)

@@ -212,7 +212,7 @@ impl Decision {
 
 type Documents<'a> = BTreeMap<&'a str, Chain<'a>>;
 
-impl Context<'_> {
+impl Context<'_, '_> {
     fn collect(
         &self,
         pair: &mut Decision,

@@ -3,9 +3,28 @@ use crate::adapters::{case_a, snapshot};
 use crate::core::correlation::evaluate;
 use serde_json::{Value, json};
 
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+// Change just one claim for each control, then put its original value back.
+fn with_field<T>(
+    document: &mut Value,
+    path: &str,
+    replacement: Value,
+    inspect: impl FnOnce(&Value) -> TestResult<T>,
+) -> TestResult<T> {
+    let field = document
+        .pointer_mut(path)
+        .ok_or_else(|| format!("missing fixture field {path}"))?;
+    let original = std::mem::replace(field, replacement);
+    let result = inspect(document);
+    *document
+        .pointer_mut(path)
+        .ok_or_else(|| format!("cannot restore {path}"))? = original;
+    result
+}
+
 #[test]
-fn sample_markers_without_a_package_match_the_image_free_demo()
--> Result<(), Box<dyn std::error::Error>> {
+fn sample_markers_without_a_package_match_the_image_free_demo() -> TestResult {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -13,7 +32,7 @@ fn sample_markers_without_a_package_match_the_image_free_demo()
         .join("fixtures/ui");
     let package = Package::load(&root).ok_or("missing or invalid UI fixture package")?;
     let embedded = serde_json::to_value(sample_markers(None))?;
-    assert_eq!(embedded.as_array().unwrap().len(), 8);
+    assert_eq!(embedded.as_array().map(Vec::len), Some(8));
     assert_eq!(
         embedded[0],
         json!({"id":"DEMO-01","type":"X-ray","raDeg":173.0,"decDeg":-15.0,"synthetic":true})
@@ -25,16 +44,17 @@ fn sample_markers_without_a_package_match_the_image_free_demo()
     Ok(())
 }
 
-fn package_with_samples(file: Option<&[u8]>) -> Package {
+fn package_with_samples(file: Option<&[u8]>) -> TestResult<Package> {
     let manifest = br#"{
         "formatVersion":1,"mode":"demo","entries":[],
         "event":{"name":"EP260321a","knownFrom":"2026-03-21T13:02:00Z"}
     }"#;
-    Package::decode(manifest, |_, _| file.map(Vec::from)).unwrap()
+    Package::decode(manifest, |_, _| file.map(Vec::from))
+        .ok_or_else(|| "could not decode sample package".into())
 }
 
 #[test]
-fn sample_layer_is_bounded_and_exposes_only_map_fields() -> serde_json::Result<()> {
+fn sample_layer_is_bounded_and_exposes_only_map_fields() -> TestResult {
     let mut markers = (0..1000)
         .map(|i| {
             json!({
@@ -46,9 +66,9 @@ fn sample_layer_is_bounded_and_exposes_only_map_fields() -> serde_json::Result<(
     markers[999]["id"] = json!("x".repeat(128));
     markers[999]["raDeg"] = json!(359.99);
     markers[999]["decDeg"] = json!(90);
-    let load = |rows: &[Value]| -> serde_json::Result<Package> {
+    let load = |rows: &[Value]| -> TestResult<Package> {
         let file = serde_json::to_vec(&json!({"synthetic":true,"markers":rows}))?;
-        Ok(package_with_samples(Some(&file)))
+        package_with_samples(Some(&file))
     };
     let package = load(&markers)?;
     let samples = sample_markers(Some(&package));
@@ -63,8 +83,7 @@ fn sample_layer_is_bounded_and_exposes_only_map_fields() -> serde_json::Result<(
 }
 
 #[test]
-fn missing_or_invalid_sample_data_disables_only_the_optional_layer()
--> Result<(), Box<dyn std::error::Error>> {
+fn missing_or_invalid_sample_data_disables_only_the_optional_layer() -> TestResult {
     let marker = r#"{"id":"M","type":"X-ray","synthetic":true,"raDeg":15,"decDeg":3}"#;
     let positional = format!("[true,[{marker}]]");
     let duplicate = format!(r#"{{"synthetic":true,"synthetic":true,"markers":[{marker}]}}"#);
@@ -74,9 +93,9 @@ fn missing_or_invalid_sample_data_disables_only_the_optional_layer()
         Some(positional.as_bytes()),
         Some(duplicate.as_bytes()),
     ] {
-        assert!(sample_markers(Some(&package_with_samples(file))).is_empty());
+        assert!(sample_markers(Some(&package_with_samples(file)?)).is_empty());
     }
-    let valid = json!({"synthetic":true,"markers":[
+    let mut valid = json!({"synthetic":true,"markers":[
         {"id":"M","type":"Optical","synthetic":true,"raDeg":12,"decDeg":-2},
         {"id":"N","type":"X-ray","synthetic":true,"raDeg":15,"decDeg":3}
     ]});
@@ -96,11 +115,9 @@ fn missing_or_invalid_sample_data_disables_only_the_optional_layer()
         ("/markers/1/decDeg", json!(90.1)),
         ("/markers/1", json!(["N", "X-ray", 15, 3, true])),
     ] {
-        let mut file = valid.clone();
-        *file
-            .pointer_mut(path)
-            .ok_or_else(|| format!("missing marker field {path}"))? = bad;
-        let package = package_with_samples(Some(&serde_json::to_vec(&file)?));
+        let package = with_field(&mut valid, path, bad, |file| {
+            package_with_samples(Some(&serde_json::to_vec(file)?))
+        })?;
         assert!(sample_markers(Some(&package)).is_empty(), "{path}");
     }
     Ok(())
@@ -108,8 +125,7 @@ fn missing_or_invalid_sample_data_disables_only_the_optional_layer()
 
 #[test]
 #[ignore = "requires private .local/demo inputs, read only"]
-fn local_binding_rejects_relabelled_bytes_and_respects_each_receipt()
--> Result<(), Box<dyn std::error::Error>> {
+fn local_binding_rejects_relabelled_bytes_and_respects_each_receipt() -> TestResult {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -119,7 +135,7 @@ fn local_binding_rejects_relabelled_bytes_and_respects_each_receipt()
         read(&root.join("replay.json"), 256 * 1024)
             .ok_or("missing or invalid local replay manifest")?,
     )?;
-    let original: Value = serde_json::from_str(&raw)?;
+    let mut original: Value = serde_json::from_str(&raw)?;
     let load_raw = |manifest: &[u8], swap: bool| {
         Package::decode(manifest, |name, limit| {
             let file = if swap && name == "cutouts/3367316265315015017_Science.png" {
@@ -168,16 +184,24 @@ fn local_binding_rejects_relabelled_bytes_and_respects_each_receipt()
     }
     let failed = ["08:00:00", "invalid", "08:00:00"];
     assert_eq!(preview(&load(&original, true)?, first)?, failed);
-    let mut swapped = original.clone();
-    swapped["entries"][2]["cutouts"][1]["sha256"] =
-        original["entries"][4]["cutouts"][1]["sha256"].clone();
-    assert_eq!(preview(&load(&swapped, true)?, first)?, failed);
+    let digest = original["entries"][4]["cutouts"][1]["sha256"].clone();
+    let swapped = with_field(
+        &mut original,
+        "/entries/2/cutouts/1/sha256",
+        digest,
+        |manifest| load(manifest, true),
+    )?;
+    assert_eq!(preview(&swapped, first)?, failed);
     // Keep the correct bytes and change only one claim to the other exposure's value.
     for field in ["sha256", "sourceUrl"] {
-        let mut modified = original.clone();
-        modified["entries"][2]["cutouts"][1][field] =
-            original["entries"][4]["cutouts"][1][field].clone();
-        assert_eq!(preview(&load(&modified, false)?, first)?, failed, "{field}");
+        let other = original["entries"][4]["cutouts"][1][field].clone();
+        let package = with_field(
+            &mut original,
+            &format!("/entries/2/cutouts/1/{field}"),
+            other,
+            |manifest| load(manifest, false),
+        )?;
+        assert_eq!(preview(&package, first)?, failed, "{field}");
     }
     for (field, bad) in [
         (
@@ -186,9 +210,13 @@ fn local_binding_rejects_relabelled_bytes_and_respects_each_receipt()
         ),
         ("path", "../cutouts/3367316265315015017_Science.png"),
     ] {
-        let mut modified = original.clone();
-        modified["entries"][2]["cutouts"][1][field] = json!(bad);
-        assert_eq!(preview(&load(&modified, false)?, first)?, failed);
+        let package = with_field(
+            &mut original,
+            &format!("/entries/2/cutouts/1/{field}"),
+            json!(bad),
+            |manifest| load(manifest, false),
+        )?;
+        assert_eq!(preview(&package, first)?, failed);
     }
     for (path, bad) in [
         ("/source/candid", json!(3367316265315015017_u64)),
@@ -197,12 +225,14 @@ fn local_binding_rejects_relabelled_bytes_and_respects_each_receipt()
         ("/observedAt", json!("2026-03-22T07:35:26Z")),
         ("/band", json!("r")),
     ] {
-        let mut modified = original.clone();
-        *modified["entries"][2]
-            .pointer_mut(path)
-            .ok_or_else(|| format!("missing cutout field {path}"))? = bad;
+        let package = with_field(
+            &mut original,
+            &format!("/entries/2{path}"),
+            bad,
+            |manifest| load(manifest, false),
+        )?;
         assert!(
-            preview(&load(&modified, false)?, first)?
+            preview(&package, first)?
                 .iter()
                 .all(|s| s == "unavailable" || s == "invalid")
         );

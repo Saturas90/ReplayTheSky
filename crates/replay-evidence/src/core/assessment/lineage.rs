@@ -18,12 +18,12 @@ pub struct Event {
 }
 
 #[derive(Default)]
-pub(super) struct Lineage {
+pub(super) struct Lineage<'a> {
     pub events: Vec<Event>,
-    pub active: BTreeMap<String, usize>,
+    pub active: BTreeMap<&'a str, usize>,
     pub withheld: BTreeSet<usize>,
     links: Vec<usize>,
-    origins: BTreeMap<String, BTreeSet<usize>>,
+    origins: BTreeMap<&'a str, BTreeSet<usize>>,
 }
 
 #[derive(Default)]
@@ -81,20 +81,16 @@ fn groups<'a>(
     partners
 }
 
-impl Lineage {
+impl<'a> Lineage<'a> {
     // A verified historical request still identifies its own episode
     // when a backdated replacement drops the original position entirely.
-    pub fn record_origin(&mut self, event: &str, report: usize) {
-        if let Some(origins) = self.origins.get_mut(event) {
-            origins.insert(report);
-        } else {
-            self.origins.insert(event.into(), BTreeSet::from([report]));
-        }
+    pub fn record_origin(&mut self, event: &'a str, report: usize) {
+        self.origins.entry(event).or_default().insert(report);
     }
 
     pub fn advance(
         &mut self,
-        context: &Context<'_>,
+        context: &Context<'_, 'a>,
         documents: &Documents<'_>,
         budget: &mut usize,
     ) -> Option<()> {
@@ -140,23 +136,18 @@ impl Lineage {
         }
         let partners = groups(scopes, status, leaders, &mut self.withheld, &mut why);
         let mut next = BTreeMap::new();
-        for name in self.origins.keys() {
+        for &name in self.origins.keys() {
             if next.contains_key(name) {
                 continue;
             }
-            // Partners are disjoint. Move each active key into its next group
-            // once, keeping the previous episode index for each participant.
-            let mut members = vec![];
-            let mut previous = BTreeSet::new();
-            for member in std::iter::once(name.as_str()).chain(partners.get(name.as_str()).copied())
-            {
-                if let Some((key, index)) = self.active.remove_entry(member) {
-                    members.push(key);
-                    previous.insert(index);
-                } else {
-                    members.push(member.to_owned());
-                }
-            }
+            // Active keys borrow the input names. Only stored episodes own their members.
+            let members: Vec<_> = std::iter::once(name)
+                .chain(partners.get(name).copied())
+                .collect();
+            let previous: BTreeSet<_> = members
+                .iter()
+                .filter_map(|m| self.active.get(m).copied())
+                .collect();
             let index = if let Some(&j) = previous.first()
                 && self.events[j].members == members
             {
@@ -173,8 +164,8 @@ impl Lineage {
                         }
                     }
                 }
-                for member in &members {
-                    if let Some(indices) = why.get(member.as_str()) {
+                for &member in &members {
+                    if let Some(indices) = why.get(member) {
                         sources.extend(indices)
                     }
                     if previous.is_empty() {
@@ -188,7 +179,11 @@ impl Lineage {
                 predecessors.sort();
                 let mut hash = Sha256::new();
                 hash.update(at.to_rfc3339());
-                for key in members.iter().chain(&predecessors) {
+                for key in members
+                    .iter()
+                    .copied()
+                    .chain(predecessors.iter().map(String::as_str))
+                {
                     hash.update([0]);
                     hash.update(key);
                 }
@@ -204,7 +199,7 @@ impl Lineage {
                 let index = self.events.len();
                 self.events.push(Event {
                     id,
-                    members: members.clone(),
+                    members: members.iter().copied().map(str::to_owned).collect(),
                     opened_at: at,
                     opened_by: sources.into_iter().collect(),
                     predecessors,

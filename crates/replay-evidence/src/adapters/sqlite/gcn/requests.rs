@@ -2,6 +2,7 @@ use super::super::Capture;
 use super::*;
 use crate::core::reports::ReportClock;
 use chrono::TimeDelta;
+use std::borrow::Cow;
 use std::time::Duration;
 
 struct Response {
@@ -323,13 +324,18 @@ impl SqliteStore<Circulars> {
             )?;
         }
         let repeated = existing.as_ref().is_some_and(|id| id != &captured.handle);
-        let receipt = existing.as_ref().unwrap_or(&captured.handle);
+        // Reuse a prior ID. Only a retained receipt for this new operation
+        // needs a second copy of the attempt's handle.
+        let receipt = match existing {
+            Some(id) => Cow::Owned(id),
+            None => Cow::Borrowed(captured.handle.as_str()),
+        };
         if !self.recover_waiting(state, true)? {
             return Ok(Outcome::Pending {
-                receipt: Some(receipt.to_owned()),
+                receipt: Some(receipt.into_owned()),
             });
         }
-        match self.status(receipt)? {
+        match self.status(&receipt)? {
             Status::Published => {
                 let conflict = self.db.query_row(
                     "SELECT EXISTS(SELECT 1 FROM deliveries l JOIN versions v USING(version,document)
@@ -337,11 +343,11 @@ impl SqliteStore<Circulars> {
                      AND v.identity=alt.identity AND v.payload_sha256<>alt.payload_sha256
                      JOIN deliveries other ON other.version=alt.version
                      JOIN receipts r ON r.operation=other.operation
-                     WHERE l.operation=? AND r.state='published')", [receipt], |row|row.get(0),
+                     WHERE l.operation=? AND r.state='published')", [receipt.as_ref()], |row|row.get(0),
                 )?;
                 state.advance(self, job, true)?;
                 Ok(Outcome::Published {
-                    receipt: receipt.to_owned(),
+                    receipt: receipt.into_owned(),
                     version,
                     repeated,
                     conflict,

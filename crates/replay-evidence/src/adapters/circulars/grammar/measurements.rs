@@ -10,7 +10,7 @@ fn number(token: &str) -> Option<&str> {
     (valid && token.len() <= 32).then_some(token.strip_prefix('+').unwrap_or(token))
 }
 
-fn degrees<'a>(c: &'a Clause<'_>, index: usize) -> Option<(&'a str, usize)> {
+fn degrees<'a>(c: &'a Clause<'_, '_>, index: usize) -> Option<(&'a str, usize)> {
     let i = index + 1 + usize::from(matches!(c.word(index + 1), "=" | ":"));
     let token = number(c.word(i))?;
     matches!(c.word(i + 1), "deg" | "degrees" | "°").then_some((token, i + 1))
@@ -31,7 +31,7 @@ fn scale(s: &str) -> Option<&'static str> {
 
 // An explicit mission or event may qualify the instrument. Other prefixes
 // could be a different observer, object, attribution or instrument.
-fn scoped(c: &Clause<'_>, i: usize, name: &str) -> bool {
+fn scoped(c: &Clause<'_, '_>, i: usize, name: &str) -> bool {
     let prefix = if i >= 2
         && (c.word(i - 1) == "/"
             || (c.word(i - 2) == "Einstein"
@@ -48,7 +48,10 @@ fn scoped(c: &Clause<'_>, i: usize, name: &str) -> bool {
             .is_some_and(|(_, last)| prefix == last + 1 + usize::from(c.word(last + 1) == ":"))
 }
 
-pub(super) fn trigger(c: &Clause<'_>, instruments: &[(usize, &'static str)]) -> Option<Reading> {
+pub(super) fn trigger(
+    c: &Clause<'_, '_>,
+    instruments: &[(usize, &'static str)],
+) -> Option<Reading> {
     let [(i, name)] = *instruments else {
         return None;
     };
@@ -175,7 +178,10 @@ pub(in crate::adapters::circulars) fn location(
     })
 }
 
-pub(super) fn position(c: &Clause<'_>, instruments: &[(usize, &'static str)]) -> Option<Reading> {
+pub(super) fn position(
+    c: &Clause<'_, '_>,
+    instruments: &[(usize, &'static str)],
+) -> Option<Reading> {
     let [(instrument, name)] = *instruments else {
         return None;
     };
@@ -327,17 +333,16 @@ pub(super) fn position(c: &Clause<'_>, instruments: &[(usize, &'static str)]) ->
 /// Only two controlled forms carry context across a sentence boundary. The
 /// reported limit cannot inherit the timestamp of a later detection.
 pub(super) fn photometry(
-    c: &Clause<'_>,
-    scope: &Scope,
+    c: &Clause<'_, '_>,
+    scope: &Scope<'_>,
     explicit: Option<usize>,
 ) -> Option<Reading> {
     let subject = if let Some(i) = explicit {
-        c.span("subject", i, i)
+        c.words[i]
     } else {
-        scope.single()?.clone()
+        scope.single()?
     };
     let words: Vec<_> = c.words.iter().map(|w| w.text).collect();
-    let mut claim = label("measurement", &subject.text, c.passage());
     let band_ok = |band: &str| matches!(band, "g" | "r" | "i");
     if let [
         "The",
@@ -356,7 +361,7 @@ pub(super) fn photometry(
         if !band_ok(band) {
             return None;
         }
-        claim.kind = "upper-limit";
+        let mut claim = label("upper-limit", subject.text, c.passage());
         claim.detail = Detail::Photometry {
             band: band.into(),
             mag: number(m)?.parse().ok()?,
@@ -365,7 +370,7 @@ pub(super) fn photometry(
             time: None,
             scale: None,
         };
-        claim.context.push(subject);
+        claim.context.push(subject.subject(c.field));
         return Some(claim);
     }
     let first = usize::from(explicit == Some(0));
@@ -397,6 +402,7 @@ pub(super) fn photometry(
         ["±", sigma, "mag"] => Some(number(sigma)?.parse::<f64>().ok().filter(|v| *v >= 0.0)?),
         _ => return None,
     };
+    let mut claim = label("measurement", subject.text, c.passage());
     claim.detail = Detail::Photometry {
         band: c.word(j + 1).into(),
         mag,
@@ -405,6 +411,6 @@ pub(super) fn photometry(
         time: Some(time),
         scale,
     };
-    claim.context.push(subject);
+    claim.context.push(subject.subject(c.field));
     Some(claim)
 }

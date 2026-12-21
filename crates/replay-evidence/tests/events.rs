@@ -1,12 +1,13 @@
 use replay_evidence::adapters::{
     circulars::Circulars,
-    sqlite::{EventView, SqliteStore},
+    sqlite::{EventView, SqliteStore, Visit},
 };
 use replay_evidence::app::{Repository, Retention, StoreError};
 use replay_evidence::core::{
     Delivery, Request, UtcTime,
     assessment::State,
     events::{EventFilter, Kind},
+    reconciliation::Anchor,
     reports::{Detail, ReportClock},
 };
 use serde_json::{Value, json};
@@ -14,8 +15,8 @@ use serde_json::{Value, json};
 mod database;
 use database::{TestResult, with_scratch};
 
-fn at(second: u32) -> UtcTime {
-    format!("2026-03-22T09:00:{second:02}Z").parse().unwrap()
+fn at(second: u32) -> TestResult<UtcTime> {
+    Ok(format!("2026-03-22T09:00:{second:02}Z").parse()?)
 }
 
 fn source(number: u32, version: u32, subject: &str, body: &str) -> Value {
@@ -24,7 +25,7 @@ fn source(number: u32, version: u32, subject: &str, body: &str) -> Value {
 
 fn import(store: &mut SqliteStore<Circulars>, second: u32, data: &Value) -> TestResult<String> {
     store
-        .import_circular(at(second), data.to_string().as_bytes(), None)?
+        .import_circular(at(second)?, data.to_string().as_bytes(), None)?
         .revision
         .ok_or_else(|| "missing fixture revision".into())
 }
@@ -43,13 +44,19 @@ fn a_later_name_and_a_confirmed_visit_cannot_change_a_pinned_search() -> TestRes
             name: "ZTFtest".into(),
             ..Default::default()
         };
-        let early = store.events_at(&first, at(1), None, &query)?;
+        let early = store.events_at(&first, at(1)?, None, &query)?;
         assert!(early.event_index.visible.is_empty());
         let latest = import(&mut store, 2, &source(2, 1, EP, SUPPORT))?;
-        let current = store.latest_events(&query)?.unwrap();
+        let current = filtered_latest(&store, &query)?;
         assert_eq!(current.event_index.visible.len(), 1);
         assert_eq!(current.event_index.mapped, 1);
-        assert!(current.visit.unwrap().previous_revision.is_none());
+        assert!(
+            current
+                .visit
+                .ok_or("missing visit")?
+                .previous_revision
+                .is_none()
+        );
         assert_eq!(
             store.acknowledge_events(&first),
             Err(StoreError::UnknownRevision)
@@ -57,13 +64,13 @@ fn a_later_name_and_a_confirmed_visit_cannot_change_a_pinned_search() -> TestRes
         store.acknowledge_events(&latest)?;
         assert!(
             store
-                .events_at(&latest, at(2), None, &query)?
+                .events_at(&latest, at(2)?, None, &query)?
                 .visit
                 .is_none()
         );
-        let pinned = store.events_at(&first, at(1), None, &query)?;
+        let pinned = store.events_at(&first, at(1)?, None, &query)?;
         assert_eq!(serde_json::to_value(&early)?, serde_json::to_value(pinned)?);
-        let rewound = store.events_at(&latest, at(1), None, &query)?;
+        let rewound = store.events_at(&latest, at(1)?, None, &query)?;
         assert!(rewound.visit.is_none());
         assert_eq!(early.event_index, rewound.event_index);
         Ok(())
@@ -71,9 +78,19 @@ fn a_later_name_and_a_confirmed_visit_cannot_change_a_pinned_search() -> TestRes
 }
 
 fn latest(store: &SqliteStore<Circulars>) -> TestResult<EventView> {
+    filtered_latest(store, &EventFilter::default())
+}
+
+fn filtered_latest(store: &SqliteStore<Circulars>, query: &EventFilter) -> TestResult<EventView> {
     store
-        .latest_events(&EventFilter::default())?
+        .latest_events(query)?
         .ok_or_else(|| "missing latest event view".into())
+}
+
+fn latest_visit(store: &SqliteStore<Circulars>) -> TestResult<Visit> {
+    latest(store)?
+        .visit
+        .ok_or_else(|| "missing latest visit".into())
 }
 
 #[test]
@@ -81,20 +98,20 @@ fn archive_search_and_decisions_exclude_later_editions_wrappers_and_conflicts() 
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
         let mut original = source(1, 1, EP, &format!("{POINT} {SUPPORT}"));
-        original["createdOn"] = json!(at(1).timestamp_millis());
+        original["createdOn"] = json!(at(1)?.timestamp_millis());
         let first = import(&mut store, 10, &original)?;
         let filter = EventFilter {
-            from: Some(at(1)),
-            until: Some(at(1)),
+            from: Some(at(1)?),
+            until: Some(at(1)?),
             name: "ZTFtest".into(),
             ..Default::default()
         };
         let read = |s: &SqliteStore<Circulars>, pin: &str, t| {
             s.events_on(pin, t, ReportClock::Archive, None, &filter)
         };
-        let initial = read(&store, &first, at(2))?;
+        let initial = read(&store, &first, at(2)?)?;
         assert_eq!(initial.event_index.visible, [0]);
-        assert_eq!(initial.assessed.assessment.decisions[0].at, at(1));
+        assert_eq!(initial.assessed.assessment.decisions[0].at, at(1)?);
         let mut expected = serde_json::to_value(initial)?;
         original["eventId"] = json!("later group");
         original["other"] = json!("wrapper");
@@ -105,11 +122,11 @@ fn archive_search_and_decisions_exclude_later_editions_wrappers_and_conflicts() 
             GRB,
             "GRB 260321B: SVOM/VT RA 25 deg, Dec 42 deg (J2000).",
         );
-        later["createdOn"] = json!(at(1).timestamp_millis());
-        later["editedOn"] = json!(at(3).timestamp_millis());
+        later["createdOn"] = json!(at(1)?.timestamp_millis());
+        later["editedOn"] = json!(at(3)?.timestamp_millis());
         let last = import(&mut store, 12, &later)?;
         expected["revision"] = json!(last);
-        let conflict = read(&store, &last, at(3))?;
+        let conflict = read(&store, &last, at(3)?)?;
         assert!(
             conflict
                 .assessed
@@ -119,18 +136,21 @@ fn archive_search_and_decisions_exclude_later_editions_wrappers_and_conflicts() 
                 .iter()
                 .all(|r| r.has_alternatives)
         );
-        let inputs = store.read(&last, at(12))?;
+        let inputs = store.read(&last, at(12)?)?;
         for input in &inputs[1..] {
             std::fs::remove_file(dir.join("blobs").join(&input.sha256))?;
         }
-        assert_eq!(serde_json::to_value(read(&store, &last, at(2))?)?, expected);
+        assert_eq!(
+            serde_json::to_value(read(&store, &last, at(2)?)?)?,
+            expected
+        );
         let db = rusqlite::Connection::open(dir.join("evidence.sqlite3"))?;
         db.execute(
             "DELETE FROM members WHERE revision=? AND operation=?",
             [&last, &inputs[0].operation],
         )?;
         assert!(matches!(
-            read(&store, &last, at(2)),
+            read(&store, &last, at(2)?),
             Err(StoreError::Unavailable)
         ));
         Ok(())
@@ -176,7 +196,11 @@ fn filters_intersect_on_scoped_names_and_direct_sources_after_assessment() -> Te
         let index = &all.event_index;
         assert_eq!(index.visible, [0, 1]);
         assert_eq!(index.mapped, 1);
-        assert!(index.rows[0].unmapped.unwrap().contains("J2000"));
+        assert!(
+            index.rows[0]
+                .unmapped
+                .is_some_and(|reason| reason.contains("J2000"))
+        );
         let ep = &index.rows[1];
         assert_eq!(ep.reports.iter().copied().collect::<Vec<_>>(), [0, 2]);
         assert_eq!(ep.measurements.len(), 3);
@@ -192,11 +216,11 @@ fn filters_intersect_on_scoped_names_and_direct_sources_after_assessment() -> Te
         for (query, expected) in [
             (json!({"name":"ZTFtest"}), vec![0, 1]),
             (
-                json!({"name":"GRB 260321B","from":at(2),"until":at(2),
+                json!({"name":"GRB 260321B","from":at(2)?,"until":at(2)?,
                 "instrument":"SVOM/VT","status":"supported"}),
                 vec![0],
             ),
-            (json!({"name":"GRB260321B","until":at(1)}), vec![]),
+            (json!({"name":"GRB260321B","until":at(1)?}), vec![]),
             (json!({"name":"GRB260321b"}), vec![]),
             (json!({"name":"shared-group"}), vec![]),
             (json!({"name":"ZTFtest","status":"disputed"}), vec![]),
@@ -206,24 +230,25 @@ fn filters_intersect_on_scoped_names_and_direct_sources_after_assessment() -> Te
                 vec![1],
             ),
         ] {
-            let filtered = store
-                .latest_events(&serde_json::from_value(query)?)?
-                .unwrap();
+            let filtered = filtered_latest(&store, &serde_json::from_value(query)?)?;
             assert_eq!(filtered.event_index.visible, expected);
             assert_eq!(filtered.assessed.assessment, all.assessed.assessment);
             assert_eq!(
-                filtered.visit.unwrap().changes,
-                all.visit.as_ref().unwrap().changes
+                filtered.visit.ok_or("missing visit")?.changes,
+                all.visit
+                    .as_ref()
+                    .ok_or("missing unfiltered visit")?
+                    .changes
             );
         }
         let query = EventFilter {
             instrument: Some("Einstein Probe/WXT".into()),
             ..Default::default()
         };
-        let filtered = store.latest_events(&query)?.unwrap();
+        let filtered = filtered_latest(&store, &query)?;
         assert_eq!(filtered.event_index.rows[1].positions, ep.positions[1..]);
         for bad in [
-            json!({"from":at(2),"until":at(1)}),
+            json!({"from":at(2)?,"until":at(1)?}),
             json!({"name":"a".repeat(129)}),
             json!({"instrument":"x\n"}),
         ] {
@@ -248,10 +273,10 @@ fn review_ignores_receipt_and_index_changes_but_tracks_exact_editions_and_suppor
         import(&mut store, 1, &wrapped)?;
         import(&mut store, 4, &wrapped)?;
         import(&mut store, 0, &source(9, 1, GRB, "Comparison only."))?;
-        assert!(latest(&store)?.visit.unwrap().changes.is_empty());
+        assert!(latest_visit(&store)?.changes.is_empty());
 
         let second = import(&mut store, 5, &source(1, 2, EP, SUPPORT))?;
-        let changed = latest(&store)?.visit.unwrap();
+        let changed = latest_visit(&store)?;
         assert_eq!(changed.previous_revision.as_ref(), Some(&first));
         assert_eq!(changed.changes.len(), 1);
         assert_eq!(changed.changes[0].kind, Kind::Changed);
@@ -268,7 +293,7 @@ fn review_ignores_receipt_and_index_changes_but_tracks_exact_editions_and_suppor
                 "We withdraw the candidacy of ZTFtest in GCN 1 version 2.",
             ),
         )?;
-        let review = latest(&store)?.visit.unwrap();
+        let review = latest_visit(&store)?;
         assert_eq!(review.changes[0].kind, Kind::Changed);
         assert!(review.changes[0].withdrawn.is_empty());
         store.acknowledge_events(&partial)?;
@@ -287,9 +312,9 @@ fn review_ignores_receipt_and_index_changes_but_tracks_exact_editions_and_suppor
             name: GRB.into(),
             ..Default::default()
         };
-        let filtered = store.latest_events(&only_new)?.unwrap();
+        let filtered = filtered_latest(&store, &only_new)?;
         assert_eq!(filtered.event_index.visible.len(), 1);
-        let changes = filtered.visit.unwrap().changes;
+        let changes = filtered.visit.ok_or("missing visit")?.changes;
         assert_eq!(changes.len(), 2);
         assert_eq!(changes[0].kind, Kind::New);
         assert_eq!(changes[1].kind, Kind::Withdrawn);
@@ -301,20 +326,17 @@ fn review_ignores_receipt_and_index_changes_but_tracks_exact_editions_and_suppor
         );
         drop(store);
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let reopened = latest(&store)?.visit.unwrap();
+        let reopened = latest_visit(&store)?;
         assert_eq!(reopened.previous_revision.as_ref(), Some(&partial));
         assert_eq!(reopened.changes, changes);
         store.acknowledge_events(&last)?;
-        assert!(latest(&store)?.visit.unwrap().changes.is_empty());
+        assert!(latest_visit(&store)?.changes.is_empty());
         import(
             &mut store,
             10,
             &source(4, 2, EP, "The withdrawal was in error."),
         )?;
-        assert_eq!(
-            latest(&store)?.visit.unwrap().changes[0].kind,
-            Kind::Changed
-        );
+        assert_eq!(latest_visit(&store)?.changes[0].kind, Kind::Changed);
         Ok(())
     })
 }
@@ -336,7 +358,7 @@ fn newly_withdrawn_pairs_survive_an_entire_proposal_cycle_between_visits() -> Te
                 "We withdraw the candidacy of ZTFtest in GCN 2 version 1.",
             ),
         )?;
-        let changes = latest(&store)?.visit.unwrap().changes;
+        let changes = latest_visit(&store)?.changes;
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].kind, Kind::Withdrawn);
         assert_eq!(changes[0].withdrawn.len(), 1);
@@ -348,7 +370,7 @@ fn newly_withdrawn_pairs_survive_an_entire_proposal_cycle_between_visits() -> Te
             4,
             &source(1, 2, EP, &POINT.replace("RA 1", "RA 5")),
         )?;
-        let later = latest(&store)?.visit.unwrap().changes;
+        let later = latest_visit(&store)?.changes;
         assert_eq!(later[0].kind, Kind::Changed);
         assert!(later[0].withdrawn.is_empty());
         store.acknowledge_events(&reviewed)?;
@@ -365,12 +387,21 @@ fn newly_withdrawn_pairs_survive_an_entire_proposal_cycle_between_visits() -> Te
             assessment.decisions[assessment.current[0]].state,
             State::Supported
         );
-        let changes = restored.visit.unwrap().changes;
+        let changes = restored.visit.ok_or("missing visit")?.changes;
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].kind, Kind::Changed);
         assert_eq!(changes[0].replacements.len(), 1);
-        let cause =
-            &restored.assessed.view.cases.reports[*changes[0].replacements.first().unwrap()];
+        let replacement = changes[0]
+            .replacements
+            .first()
+            .ok_or("missing replacement")?;
+        let cause = restored
+            .assessed
+            .view
+            .cases
+            .reports
+            .get(*replacement)
+            .ok_or("unknown replacement report")?;
         assert_eq!(cause.number, "3");
         assert_eq!(cause.version.as_deref(), Some("2"));
         Ok(())
@@ -397,7 +428,7 @@ fn a_replacement_dropping_the_only_position_explains_the_loss_without_becoming_a
             assert_eq!(view.event_index.mapped, 0);
             assert!(view.event_index.rows[0].measurements.is_empty());
             assert!(view.event_index.rows[0].decisions.is_empty());
-            let changes = view.visit.unwrap().changes;
+            let changes = view.visit.ok_or("missing visit")?.changes;
             assert_eq!(changes[0].kind, Kind::Withdrawn);
             assert_eq!(
                 serde_json::to_value(&changes[0])?["replacements"],
@@ -432,57 +463,57 @@ fn historical_events_keep_direct_positions_at_closure_and_link_across_split_and_
             )
         };
         let merged = import(&mut store, 3, &discussion(1, "paired"))?;
-        let changes = latest(&store)?.visit.unwrap().changes;
+        let changes = latest_visit(&store)?.changes;
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].kind, Kind::Changed);
         assert_eq!(changes[0].previous_ids.len(), 2);
         store.acknowledge_events(&merged)?;
         import(&mut store, 4, &discussion(2, "separate"))?;
-        let split = latest(&store)?.visit.unwrap().changes;
+        let split = latest_visit(&store)?.changes;
         assert_eq!(split.len(), 2);
         for child in &split {
             assert_eq!(child.kind, Kind::Changed);
             assert_eq!(
                 child.previous_ids,
-                [changes[0].current_id.as_ref().unwrap().as_str()]
+                [changes[0]
+                    .current_id
+                    .as_deref()
+                    .ok_or("missing merged event ID")?]
             );
         }
         let historical = serde_json::from_value(json!({"name":EP,"status":"historical"}))?;
-        let before = store.latest_events(&historical)?.unwrap();
-        let past = |view: &EventView| {
+        let before = filtered_latest(&store, &historical)?;
+        fn past(view: &EventView) -> Vec<&[Anchor]> {
             view.event_index
                 .visible
                 .iter()
-                .map(|&i| view.event_index.rows[i].positions.to_vec())
-                .collect::<Vec<_>>()
-        };
+                .map(|&i| view.event_index.rows[i].positions.as_slice())
+                .collect()
+        }
         assert_eq!(past(&before).len(), 2);
         let later = import(
             &mut store,
             5,
             &source(1, 2, EP, &POINT.replace("(J2000)", "")),
         )?;
-        let after = store.latest_events(&historical)?.unwrap();
+        let after = filtered_latest(&store, &historical)?;
         assert_eq!(past(&before), past(&after));
         assert_eq!(after.event_index.mapped, 2);
         let today = serde_json::from_value(json!({"name":EP,"status":"current"}))?;
-        let current = store.events_at(&later, at(5), None, &today)?;
+        let current = store.events_at(&later, at(5)?, None, &today)?;
         assert_eq!(current.event_index.visible.len(), 1);
         assert_eq!(current.event_index.mapped, 0);
-        let old = store.events_at(&merged, at(3), None, &today)?;
+        let old = store.events_at(&merged, at(3)?, None, &today)?;
         assert_eq!(old.event_index.mapped, 1);
         import(&mut store, 6, &source(1, 2, EP, POINT))?;
-        let disputed = store.latest_events(&today)?.unwrap();
+        let disputed = filtered_latest(&store, &today)?;
         assert_eq!(disputed.event_index.mapped, 0);
         let uncontested = import(&mut store, 7, &source(1, 3, EP, POINT))?;
-        let active = store.events_at(&uncontested, at(7), None, &today)?;
+        let active = store.events_at(&uncontested, at(7)?, None, &today)?;
         let ep = &active.event_index.rows[active.event_index.visible[0]];
         assert_eq!(ep.positions.len(), 1);
         assert_eq!(ep.positions[0].report, 6);
-        assert_eq!(
-            past(&before),
-            past(&store.latest_events(&historical)?.unwrap())
-        );
+        assert_eq!(past(&before), past(&filtered_latest(&store, &historical)?));
         Ok(())
     })
 }
@@ -505,7 +536,7 @@ fn a_reversed_merge_is_a_lineage_change_even_with_unchanged_endpoint_measurement
             ),
         )?;
         import(&mut store, 4, &source(3, 2, "Correction", "No pairing."))?;
-        let changes = latest(&store)?.visit.unwrap().changes;
+        let changes = latest_visit(&store)?.changes;
         assert_eq!(changes.len(), 2);
         assert!(
             changes
@@ -536,7 +567,7 @@ fn a_backdated_replacement_can_remove_the_only_origin_without_losing_the_previou
         import(&mut store, 3, &source(1, 2, EP, "No location."))?;
         let now = latest(&store)?;
         assert!(now.event_index.visible.is_empty());
-        let changes = now.visit.unwrap().changes;
+        let changes = now.visit.ok_or("missing visit")?.changes;
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].kind, Kind::Withdrawn);
         assert!(changes[0].current_id.is_none());
@@ -576,14 +607,16 @@ fn incomplete_assessment_never_becomes_an_empty_review_or_a_new_baseline() -> Te
             store.capture(
                 &format!("edition-{i}"),
                 &Delivery {
-                    received_at: at(i),
+                    received_at: at(i)?,
                     request: Request::Circular("2".into()),
                     bytes: &bytes,
                 },
                 Retention::Local,
             )?;
         }
-        let last = store.resume()?.unwrap();
+        let last = store
+            .resume()?
+            .ok_or("missing revision after competing editions")?;
         let view = latest(&store)?;
         assert!(view.event_index.limited);
         assert!(view.visit.is_none());
@@ -593,7 +626,7 @@ fn incomplete_assessment_never_becomes_an_empty_review_or_a_new_baseline() -> Te
         );
         assert_eq!(
             store
-                .events_at(&first, at(1), None, &EventFilter::default())?
+                .events_at(&first, at(1)?, None, &EventFilter::default())?
                 .event_index
                 .mapped,
             1
@@ -614,11 +647,11 @@ fn both_publications_require_all_receipts_even_when_their_cutoff_is_unchanged() 
         import(&mut store, 5, &source(3, 1, EP, SUPPORT))?;
         let current = import(&mut store, 6, &source(4, 1, GRB, "Comparison only."))?;
         let db = rusqlite::Connection::open(dir.join("evidence.sqlite3"))?;
-        let ids = store.read(&current, at(6))?;
+        let ids = store.read(&current, at(6)?)?;
         let query = EventFilter::default();
         for (revision, index) in [(&baseline, 0), (&baseline, 1), (&current, 3), (&current, 4)] {
             let member = [revision, &ids[index].operation];
-            let before = at(index as u32);
+            let before = at(index as u32)?;
             let early = serde_json::to_value(store.events_at(revision, before, None, &query)?)?;
             assert_eq!(
                 db.execute(
@@ -635,7 +668,7 @@ fn both_publications_require_all_receipts_even_when_their_cutoff_is_unchanged() 
                 serde_json::to_value(store.events_at(revision, before, None, &query)?)?,
                 early
             );
-            for time in [ids[index].received_at, at(6)] {
+            for time in [ids[index].received_at, at(6)?] {
                 assert!(matches!(
                     store.events_at(revision, time, None, &query),
                     Err(StoreError::Unavailable)
@@ -647,14 +680,14 @@ fn both_publications_require_all_receipts_even_when_their_cutoff_is_unchanged() 
             );
             assert_eq!(
                 store
-                    .events_at(&old, at(1), None, &query)?
+                    .events_at(&old, at(1)?, None, &query)?
                     .event_index
                     .mapped,
                 1
             );
             db.execute("INSERT INTO members VALUES(?, ?)", member)?;
             assert_eq!(
-                latest(&store)?.visit.unwrap().previous_revision.as_ref(),
+                latest_visit(&store)?.previous_revision.as_ref(),
                 Some(&baseline)
             );
         }
@@ -705,7 +738,7 @@ fn a_concurrent_publication_or_damaged_evidence_cannot_move_the_local_visit() ->
             );
         }
         let review = latest(&reader)?;
-        assert_eq!(review.visit.unwrap().changes.len(), 2);
+        assert_eq!(review.visit.ok_or("missing visit")?.changes.len(), 2);
         let damaged = dir.join("blobs").join(
             &review.assessed.view.cases.reports[2]
                 .receipt()
@@ -716,7 +749,7 @@ fn a_concurrent_publication_or_damaged_evidence_cannot_move_the_local_visit() ->
         std::fs::write(&damaged, "broken")?;
         assert_eq!(
             reader
-                .events_at(&last, at(1), None, &EventFilter::default())?
+                .events_at(&last, at(1)?, None, &EventFilter::default())?
                 .event_index
                 .mapped,
             1
@@ -727,12 +760,12 @@ fn a_concurrent_publication_or_damaged_evidence_cannot_move_the_local_visit() ->
         );
         assert!(
             reader
-                .events_at(&first, at(1), None, &EventFilter::default())
+                .events_at(&first, at(1)?, None, &EventFilter::default())
                 .is_ok()
         );
         std::fs::write(&damaged, bytes)?;
         assert_eq!(
-            latest(&reader)?.visit.unwrap().previous_revision.as_ref(),
+            latest_visit(&reader)?.previous_revision.as_ref(),
             Some(&first)
         );
         Ok(())

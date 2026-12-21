@@ -281,16 +281,37 @@ pub(super) fn previous(
     db: &Connection,
     request: &Request,
 ) -> Result<Option<(Attempt, Option<Validator>)>> {
+    previous_for(db, archive::request_url(request), |stored| {
+        stored == request
+    })
+}
+
+pub(super) fn previous_circular(
+    db: &Connection,
+    job: &CircularRequest,
+) -> Result<Option<(Attempt, Option<Validator>)>> {
+    previous_for(
+        db,
+        archive::circular_url(job),
+        |stored| matches!(stored, Request::Circular(document) if document == job),
+    )
+}
+
+fn previous_for(
+    db: &Connection,
+    scope: String,
+    matches_request: impl FnOnce(&Request) -> bool,
+) -> Result<Option<(Attempt, Option<Validator>)>> {
     let row = db
         .query_row(
             "SELECT data,sha256 FROM gcn_attempts WHERE scope=? ORDER BY serial DESC LIMIT 1",
-            [archive::request_url(request)],
+            [scope],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()?;
     let Some(row) = row else { return Ok(None) };
     let StoredAttempt(attempt, validator, mode) = serde_json::from_slice(&checked(row)?)?;
-    if &attempt.request != request || validator.as_ref().is_some_and(|v| !v.valid()) {
+    if !matches_request(&attempt.request) || validator.as_ref().is_some_and(|v| !v.valid()) {
         return Err(StoreError::Unavailable);
     }
     Ok(Some((attempt, mode.and(validator))))

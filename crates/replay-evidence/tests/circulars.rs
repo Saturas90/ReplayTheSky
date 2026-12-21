@@ -1,29 +1,30 @@
 use replay_evidence::adapters::{circulars::Circulars, sqlite::SqliteStore};
-use replay_evidence::app::{Pipeline, Rejection, Repository, Retention, Status, StoreError};
+use replay_evidence::app::{Pipeline, Repository, Retention, Status, StoreError};
 use replay_evidence::core::{Delivery, Request, UtcTime};
 use serde_json::json;
 #[path = "support/database.rs"]
 mod database;
 use database::{TestResult, with_scratch};
 
-fn at() -> UtcTime {
-    "2026-12-18T12:00:00Z".parse().unwrap()
+fn at() -> Result<UtcTime, chrono::ParseError> {
+    "2026-12-18T12:00:00Z".parse()
 }
 
-fn file(body: &str) -> Vec<u8> {
+fn file(body: &str) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&json!({
         "circularId":"00031","subject":"GRB 261216B","format":"text/plain","body":body
     }))
-    .unwrap()
 }
 
 #[test]
-fn extracted_claims_keep_the_target_but_only_events_set_the_event_key() -> Result<(), Rejection> {
-    let extracted = Circulars.extract(&Delivery {
-        request: Request::Circular("00031".into()),
-        received_at: at(),
-        bytes: &file("WXT trigger 001."),
-    })?;
+fn extracted_claims_keep_the_target_but_only_events_set_the_event_key() -> TestResult {
+    let extracted = Circulars
+        .extract(&Delivery {
+            request: Request::Circular("00031".into()),
+            received_at: at()?,
+            bytes: &file("WXT trigger 001.")?,
+        })
+        .map_err(|why| format!("control Circular rejected: {why:?}"))?;
     let Some(document) = extracted.document else {
         panic!("missing document for a valid Circular");
     };
@@ -84,21 +85,28 @@ fn comparison_and_denial_do_not_transfer_to_another_subject() -> TestResult {
                 GRB 261216A.\r\n\r\nGCN 08:04:36 UTC. \
                 GCN 44068 quotes:\nZTFone is a candidate.\n\
                 GCN 44068 quotes:\nZTFone is a candidate.\n\nZTFthree is a candidate.";
-        let result = store.import_circular(at(), &file(body), None)?;
+        let result = store.import_circular(at()?, &file(body)?, None)?;
         assert_eq!(result.status, Status::Published);
-        let view = store.cases(&result.revision.unwrap(), at())?;
+        let view = store.cases(
+            result
+                .revision
+                .as_deref()
+                .ok_or("missing published revision")?,
+            at()?,
+        )?;
         let targets = |kind: &str| {
             view.reports[0]
                 .claims
                 .iter()
                 .filter(|claim| claim.kind == kind)
-                .map(|claim| claim.target.as_deref().unwrap())
-                .collect::<Vec<_>>()
+                .map(|claim| claim.target.as_deref())
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("{kind} claim without a target"))
         };
-        assert_eq!(targets("proposed"), ["ZTFone", "ZTFthree"]);
-        assert_eq!(targets("denied"), ["ZTFtwo"]);
+        assert_eq!(targets("proposed")?, ["ZTFone", "ZTFthree"]);
+        assert_eq!(targets("denied")?, ["ZTFtwo"]);
         assert_eq!(
-            targets("reference"),
+            targets("reference")?,
             [
                 "44068", "44075", "44084", "123", "456", "789", "0008", "09", "10", "11", "12",
                 "13", "14", "15", "16", "18", "19", "21", "22", "23", "24", "25", "26", "27", "28",
@@ -106,7 +114,7 @@ fn comparison_and_denial_do_not_transfer_to_another_subject() -> TestResult {
                 "50", "51", "17", "34", "35", "36", "37", "38", "39"
             ]
         );
-        assert_eq!(targets("event"), ["GRB261216B"]);
+        assert_eq!(targets("event")?, ["GRB261216B"]);
         Ok(())
     })
 }
@@ -120,8 +128,14 @@ fn exact_scoped_names_and_trigger_digits_remain_distinct() -> TestResult {
         let body = "GRB261216A. EP261216a. EP261216A. WXT trigger 001. WXT trigger 1. \
         SVOM/ECLAIRs trigger ID 001. Other/WXT trigger 222. Trigger 88. EP 261216a. \
         WXT trigger at 1234. WXT trigger ID 12:30:18 UTC. WXT trigger at 01:23:45 UTC.";
-        let result = store.import_circular(at(), &file(body), Some("00031"))?;
-        let view = store.cases(result.revision.as_deref().unwrap(), at())?;
+        let result = store.import_circular(at()?, &file(body)?, Some("00031"))?;
+        let view = store.cases(
+            result
+                .revision
+                .as_deref()
+                .ok_or("missing published revision")?,
+            at()?,
+        )?;
         let report = &view.reports[0];
         assert_eq!(report.number, "00031");
         let keys = |kind| {
@@ -129,15 +143,16 @@ fn exact_scoped_names_and_trigger_digits_remain_distinct() -> TestResult {
                 .claims
                 .iter()
                 .filter(|r| r.kind == kind)
-                .map(|r| r.target.as_deref().unwrap())
-                .collect::<Vec<_>>()
+                .map(|r| r.target.as_deref())
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| format!("{kind} claim without a target"))
         };
         assert_eq!(
-            keys("event"),
+            keys("event")?,
             ["GRB261216B", "GRB261216A", "EP261216a", "EP261216A"]
         );
         assert_eq!(
-            keys("trigger-id"),
+            keys("trigger-id")?,
             [
                 "Einstein Probe/WXT/001",
                 "Einstein Probe/WXT/1",
@@ -168,9 +183,15 @@ fn original_reporting_clauses_keep_units_uncertainty_and_utf8_context() -> TestR
         The earlier r exposure gave only a limit of 19.6 mag. Rubin warning: possible artefact.";
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let bytes = String::from_utf8(file(body))?.replace("±", "\\u00b1");
-        let result = store.import_circular(at(), bytes.as_bytes(), None)?;
-        let view = store.cases(result.revision.as_deref().unwrap(), at())?;
+        let bytes = String::from_utf8(file(body)?)?.replace("±", "\\u00b1");
+        let result = store.import_circular(at()?, bytes.as_bytes(), None)?;
+        let view = store.cases(
+            result
+                .revision
+                .as_deref()
+                .ok_or("missing published revision")?,
+            at()?,
+        )?;
         let claims = &view.reports[0].claims;
         for claim in claims {
             for span in std::iter::once(&claim.passage).chain(&claim.context) {
@@ -207,8 +228,13 @@ fn original_reporting_clauses_keep_units_uncertainty_and_utf8_context() -> TestR
             })
         );
         assert_eq!(json!(coords[1].detail)["radiusArcsec"], 180.0);
-        let read = |kind| claims.iter().find(|r| r.kind == kind).unwrap();
-        let measurement = read("measurement");
+        let read = |kind| {
+            claims
+                .iter()
+                .find(|r| r.kind == kind)
+                .ok_or_else(|| format!("missing {kind} claim"))
+        };
+        let measurement = read("measurement")?;
         assert_eq!(measurement.context[0].text, "ZTF26aaonmha");
         assert_eq!(
             measurement.passage.text,
@@ -221,12 +247,12 @@ fn original_reporting_clauses_keep_units_uncertainty_and_utf8_context() -> TestR
             })
         );
         assert_eq!(
-            json!(read("upper-limit").detail),
+            json!(read("upper-limit")?.detail),
             json!({
                 "band":"r","mag":19.6,"sigmaMag":null,"date":null,"time":null,"scale":null
             })
         );
-        assert_eq!(read("caution").target.as_deref(), Some("Rubin"));
+        assert_eq!(read("caution")?.target.as_deref(), Some("Rubin"));
         Ok(())
     })
 }
@@ -249,8 +275,14 @@ fn ambiguity_and_unsupported_measurements_remain_unresolved() -> TestResult {
         \"Quoted report. ZTFfive is a candidate.\"
         FXT RA 10 deg, Dec 30 deg. Radius 1 arcsec. WXT. \
         FXT RA 1 deg, Dec 2 deg, radius 180.0000 deg.";
-        let result = store.import_circular(at(), &file(body), None)?;
-        let view = store.cases(result.revision.as_deref().unwrap(), at())?;
+        let result = store.import_circular(at()?, &file(body)?, None)?;
+        let view = store.cases(
+            result
+                .revision
+                .as_deref()
+                .ok_or("missing published revision")?,
+            at()?,
+        )?;
         let claims = &view.reports[0].claims;
         let positions: Vec<_> = claims.iter().filter(|r| r.kind == "position").collect();
         assert_eq!(positions.len(), 2);
@@ -278,9 +310,9 @@ fn ambiguity_and_unsupported_measurements_remain_unresolved() -> TestResult {
 fn rejected_receipts_are_durable_bounded_and_do_not_advance_the_pointer() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let good = store.import_circular(at(), &file("Control"), None)?;
+        let good = store.import_circular(at()?, &file("Control")?, None)?;
         let oversized = vec![b' '; replay_evidence::app::MAX_DATA_BYTES + 1];
-        let repeated = file(&"GCN 1. FXT. ".repeat(600));
+        let repeated = file(&"GCN 1. FXT. ".repeat(600))?;
         let failures: &[(&[u8], Option<&str>, &str)] = &[
             (b"", None, "Empty"),
             (&oversized, None, "TooLarge"),
@@ -334,7 +366,7 @@ fn rejected_receipts_are_durable_bounded_and_do_not_advance_the_pointer() -> Tes
         ];
         let mut receipts = vec![];
         for &(bytes, requested, code) in failures {
-            let result = store.import_circular(at(), bytes, requested)?;
+            let result = store.import_circular(at()?, bytes, requested)?;
             assert_eq!(result.status, Status::Rejected(code.into()));
             assert!(result.number.is_none() && result.revision.is_none());
             receipts.push((result.receipt, result.status));
@@ -354,19 +386,25 @@ fn incomplete_or_unsupported_publications_preserve_only_usable_claims() -> TestR
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
         let missing = br#"{"circularId":3367316265315015017123456789,"format":"text/plain","subject":"EP260321a","body":"","privateToken":"secret"}"#;
-        let first = store.import_circular(at(), missing, None)?;
+        let first = store.import_circular(at()?, missing, None)?;
         assert_eq!(
             first.number.as_deref(),
             Some("3367316265315015017123456789")
         );
         let html = br#"{"circularId":"00031","format":"text/html","body":"ZTFtest is a candidate.","subject":"<script>inert</script>","eventId":"GRB 261216B","version":"0002"}"#;
-        let second = store.import_circular(at(), html, None)?;
-        let view = store.cases(second.revision.as_deref().unwrap(), at())?;
+        let second = store.import_circular(at()?, html, None)?;
+        let view = store.cases(
+            second
+                .revision
+                .as_deref()
+                .ok_or("missing published revision")?,
+            at()?,
+        )?;
         let report = view
             .reports
             .iter()
             .find(|r| Some(r.number.as_str()) == first.number.as_deref())
-            .unwrap();
+            .ok_or("missing first report")?;
         assert!(
             report.version.is_none() && report.created_on.is_none() && report.edited_on.is_none()
         );
@@ -384,7 +422,11 @@ fn incomplete_or_unsupported_publications_preserve_only_usable_claims() -> TestR
             assert!(gaps.contains(reason));
         }
         assert!(!gaps.contains("secret") && !gaps.contains("privateToken"));
-        let other = view.reports.iter().find(|r| r.number == "00031").unwrap();
+        let other = view
+            .reports
+            .iter()
+            .find(|r| r.number == "00031")
+            .ok_or("missing HTML report 00031")?;
         assert_eq!(other.version.as_deref(), Some("0002"));
         assert_eq!(other.subject.as_deref(), Some("<script>inert</script>"));
         assert!(other.claims.is_empty());
@@ -397,7 +439,7 @@ fn incomplete_or_unsupported_publications_preserve_only_usable_claims() -> TestR
 fn restart_replays_only_the_received_prefix_and_keeps_mismatched_clocks_separate() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let later = at() + chrono::TimeDelta::milliseconds(1);
+        let later = at()? + chrono::TimeDelta::milliseconds(1);
         // Synthetic wrappers. Trigger times paraphrase the disagreement in the
         // GCN 44068 and 44075 WXT paragraphs. Provider creation example: 44075.
         let first = br#"{"circularId":99,"version":2,"createdOn":1774153952742,"format":"text/plain","subject":"EP260321a","body":"WXT trigger 12:30:18 UTC."}"#;
@@ -405,10 +447,10 @@ fn restart_replays_only_the_received_prefix_and_keeps_mismatched_clocks_separate
         let other = br#"{"subject":"EP260321a","format":"text/plain","body":"WXT trigger 12:23:07 on March 21.","circularId":100}"#;
         let changed = br#"{"circularId":99,"version":2,"createdOn":1774153952742,"format":"text/plain","subject":"EP260321a","body":"WXT trigger 12:30:19 UTC."}"#;
         let first_rev = store
-            .import_circular(at(), first, None)?
+            .import_circular(at()?, first, None)?
             .revision
             .ok_or("no revision for the first report")?;
-        let prefix = store.cases(&first_rev, at())?;
+        let prefix = store.cases(&first_rev, at()?)?;
         assert_eq!(
             prefix.reports[0].created_on,
             Some("2026-03-22T04:32:32.742Z".parse::<UtcTime>()?)
@@ -438,12 +480,15 @@ fn restart_replays_only_the_received_prefix_and_keeps_mismatched_clocks_separate
         let mut store = SqliteStore::open(dir, Circulars)?;
         assert_eq!(store.resume()?.as_deref(), Some(rev.as_str()));
         assert_eq!(store.cases(&first_rev, later)?.reports, prefix.reports);
-        assert_eq!(store.cases(&rev, at())?, prefix);
+        assert_eq!(store.cases(&rev, at()?)?, prefix);
         let future = store.read(&rev, later)?;
-        assert_eq!(Circulars.evaluate(&future, at())?.evaluation, json!(prefix));
+        assert_eq!(
+            Circulars.evaluate(&future, at()?)?.evaluation,
+            json!(prefix)
+        );
         assert!(
             store
-                .cases(&rev, at() - chrono::TimeDelta::nanoseconds(1))?
+                .cases(&rev, at()? - chrono::TimeDelta::nanoseconds(1))?
                 .reports
                 .is_empty()
         );
@@ -467,7 +512,7 @@ fn restart_replays_only_the_received_prefix_and_keeps_mismatched_clocks_separate
         assert_eq!(store.read(&earlier, later)?.len(), future.len() + 1);
         assert_eq!(store.published_run(&rev)?, json!(full));
         assert!(matches!(
-            store.cases("missing", at()),
+            store.cases("missing", at()?),
             Err(replay_evidence::app::StoreError::UnknownRevision)
         ));
         assert!(matches!(
@@ -497,16 +542,16 @@ fn explicitly_scoped_triggers_survive_other_events_in_separate_clauses() -> Test
         ] {
             let report =
                 json!({"circularId":number,"format":"text/plain","subject":subject,"body":body});
-            let result = store.import_circular(at(), report.to_string().as_bytes(), None);
+            let result = store.import_circular(at()?, report.to_string().as_bytes(), None);
             assert_eq!(
                 result.map(|import| import.status),
                 Ok(Status::Published),
                 "Circular {number}"
             );
         }
-        let rev = store.latest()?.unwrap();
+        let rev = store.latest()?.ok_or("missing latest revision")?;
         assert_eq!(
-            store.cases(&rev, at())?.trigger_discrepancies,
+            store.cases(&rev, at()?)?.trigger_discrepancies,
             ["EP260321a · Einstein Probe/WXT"]
         );
         Ok(())
@@ -526,10 +571,10 @@ fn trigger_day_disagreement_requires_different_reported_components() -> TestResu
             let report = json!({"circularId":number,"format":"text/plain","subject":"EP260321a",
             "body":format!("WXT trigger 12:30:18 UTC{suffix}.")});
             let rev = store
-                .import_circular(at(), report.to_string().as_bytes(), None)?
+                .import_circular(at()?, report.to_string().as_bytes(), None)?
                 .revision
-                .unwrap();
-            let view = store.cases(&rev, at())?;
+                .ok_or("missing trigger report revision")?;
+            let view = store.cases(&rev, at()?)?;
             if number < 4 {
                 assert!(view.trigger_discrepancies.is_empty());
             } else {
@@ -547,10 +592,10 @@ fn trigger_day_disagreement_requires_different_reported_components() -> TestResu
 fn repeated_blobs_charge_every_delivery_and_do_not_block_a_smaller_retry() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let mut bytes = file("Single publication");
+        let mut bytes = file("Single publication")?;
         bytes.resize(5 * 1024 * 1024, b' ');
         let delivery = Delivery {
-            received_at: at(),
+            received_at: at()?,
             request: Request::Circular("00031".into()),
             bytes: &bytes,
         };
@@ -567,10 +612,10 @@ fn repeated_blobs_charge_every_delivery_and_do_not_block_a_smaller_retry() -> Te
             Status::Rejected("EvaluationTooLarge".into())
         );
         let exact = store
-            .import_circular(at(), &bytes[..2 * 1024 * 1024], None)?
+            .import_circular(at()?, &bytes[..2 * 1024 * 1024], None)?
             .revision
             .ok_or("no revision at the replay limit")?;
-        let inputs = store.read(&exact, at())?;
+        let inputs = store.read(&exact, at()?)?;
         assert_eq!(inputs.len(), 7);
         // A changed file now pushes the pinned set over the replay cap. The
         // size check must fail before reading or hashing that damaged payload.
@@ -583,7 +628,7 @@ fn repeated_blobs_charge_every_delivery_and_do_not_block_a_smaller_retry() -> Te
             &bytes[..2 * 1024 * 1024 + 1],
         )?;
         assert!(matches!(
-            store.read(&exact, at()),
+            store.read(&exact, at()?),
             Err(StoreError::EvaluationTooLarge)
         ));
         Ok(())
@@ -594,9 +639,9 @@ fn repeated_blobs_charge_every_delivery_and_do_not_block_a_smaller_retry() -> Te
 fn receipt_limit_counts_repetitions_even_for_tiny_publications() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
-        let bytes = file("Repeated");
+        let bytes = file("Repeated")?;
         let rev = store
-            .import_circular(at(), &bytes, None)?
+            .import_circular(at()?, &bytes, None)?
             .revision
             .ok_or("no revision for the initial receipt")?;
         // Seed a pinned prefix with identical receipts in one transaction
@@ -617,8 +662,8 @@ fn receipt_limit_counts_repetitions_even_for_tiny_publications() -> TestResult {
         COMMIT;",
         )?;
         drop(db);
-        assert_eq!(store.read(&rev, at())?.len(), 4096);
-        let excess = store.import_circular(at(), &bytes, None)?;
+        assert_eq!(store.read(&rev, at()?)?.len(), 4096);
+        let excess = store.import_circular(at()?, &bytes, None)?;
         assert_eq!(excess.status, Status::Rejected("EvaluationTooLarge".into()));
         assert_eq!(store.latest()?.as_ref(), Some(&rev));
         Ok(())

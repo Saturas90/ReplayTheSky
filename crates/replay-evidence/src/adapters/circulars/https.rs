@@ -94,18 +94,20 @@ mod tests {
         }
     }
 
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
     fn reply(
         job: &Fetch<'_>,
         builder: http::response::Builder,
         bytes: Vec<u8>,
-    ) -> Result<Reply, Failure> {
-        let response = builder.body(bytes).unwrap().into();
-        let now = "2026-03-22T04:35:00Z".parse().unwrap();
-        https::run(job.timeout, receive(response, job, now))
+    ) -> TestResult<Result<Reply, Failure>> {
+        let response = builder.body(bytes)?.into();
+        let now = "2026-03-22T04:35:00Z".parse()?;
+        Ok(https::run(job.timeout, receive(response, job, now)))
     }
 
     #[test]
-    fn exact_scopes_and_media_survive_the_http_boundary() -> reqwest::Result<()> {
+    fn exact_scopes_and_media_survive_the_http_boundary() -> TestResult {
         let client = Client::builder().no_proxy().build()?;
         for (request, path, expected, other) in [
             (
@@ -115,14 +117,18 @@ mod tests {
                 "application/json",
             ),
             (
-                Request::Circular(CircularRequest::new("003", Some("1")).unwrap()),
+                Request::Circular(
+                    CircularRequest::new("003", Some("1"))
+                        .map_err(|why| format!("invalid fixture request: {why:?}"))?,
+                ),
                 "/003/1.json",
                 "application/json",
                 "text/html",
             ),
         ] {
             let job = fetch(&request);
-            let get = get(&client, &job).unwrap();
+            let get = get(&client, &job)
+                .map_err(|why| format!("failed to build GCN request: {why:?}"))?;
             assert_eq!(get.method(), "GET");
             assert_eq!(
                 get.url().as_str(),
@@ -135,7 +141,7 @@ mod tests {
                 || Wire::builder().header(CONTENT_TYPE, format!("{expected}; charset=UTF-8"));
             let tag = r#""a""#;
             assert!(
-                matches!(reply(&job, data().header(ETAG, tag), b"bytes".to_vec()),
+                matches!(reply(&job, data().header(ETAG, tag), b"bytes".to_vec())?,
                 Ok(Reply::Data {bytes, validator:Some(Validator::ETag(id))}) if bytes == b"bytes" && id == tag)
             );
             for invalid in [
@@ -144,10 +150,13 @@ mod tests {
                 data().header(CONTENT_ENCODING, "gzip"),
                 data().header(CONTENT_RANGE, "bytes 0-5/10"),
             ] {
-                assert!(matches!(reply(&job, invalid, vec![]), Err(Failure::Format)));
+                assert!(matches!(
+                    reply(&job, invalid, vec![])?,
+                    Err(Failure::Format)
+                ));
             }
             assert!(matches!(
-                reply(&job, data(), vec![0; MAX_DATA_BYTES + 1]),
+                reply(&job, data(), vec![0; MAX_DATA_BYTES + 1])?,
                 Err(Failure::Oversize)
             ));
         }
@@ -155,31 +164,33 @@ mod tests {
     }
 
     #[test]
-    fn conditional_archive_requests_reject_revalidation_of_a_different_representation()
-    -> reqwest::Result<()> {
+    fn conditional_archive_requests_reject_revalidation_of_a_different_representation() -> TestResult
+    {
         let client = Client::builder().no_proxy().build()?;
         let mut job = fetch(&Request::Archive(ArchivePage::First));
         let unchanged = || Wire::builder().status(304);
         assert!(matches!(
-            reply(&job, unchanged(), vec![]),
+            reply(&job, unchanged(), vec![])?,
             Err(Failure::Format)
         ));
         let date = "Sun, 22 Mar 2026 04:35:00 GMT";
         let validator = Validator::LastModified(date.into());
         job.validator = Some(&validator);
         assert_eq!(
-            get(&client, &job).unwrap().headers()[IF_MODIFIED_SINCE],
+            get(&client, &job)
+                .map_err(|why| format!("failed to build GCN request: {why:?}"))?
+                .headers()[IF_MODIFIED_SINCE],
             date
         );
         assert!(matches!(
-            reply(&job, unchanged(), vec![]),
+            reply(&job, unchanged(), vec![])?,
             Ok(Reply::NotModified)
         ));
         for other in [
             unchanged().header(LAST_MODIFIED, "invalid"),
             unchanged().header(CONTENT_TYPE, "application/json"),
         ] {
-            assert!(matches!(reply(&job, other, vec![]), Err(Failure::Format)));
+            assert!(matches!(reply(&job, other, vec![])?, Err(Failure::Format)));
         }
         let invalid = Validator::ETag("*".into());
         job.validator = Some(&invalid);
@@ -188,9 +199,9 @@ mod tests {
     }
 
     #[test]
-    fn failures_cross_the_boundary_only_as_codes_and_provider_delays() {
+    fn failures_cross_the_boundary_only_as_codes_and_provider_delays() -> TestResult {
         let job = fetch(&Request::Archive(ArchivePage::First));
-        let expected_delay: UtcTime = "2026-03-22T04:37:00Z".parse().unwrap();
+        let expected_delay: UtcTime = "2026-03-22T04:37:00Z".parse()?;
         for (status, expected) in [
             (202, Failure::Pending),
             (307, Failure::Redirect),
@@ -203,9 +214,10 @@ mod tests {
                 .header(LOCATION, "https://127.0.0.1/")
                 .header(RETRY_AFTER, "120");
             assert!(
-                matches!(reply(&job, wire, b"private".to_vec()), Ok(Reply::Failed {reason,retry_after})
+                matches!(reply(&job, wire, b"private".to_vec())?, Ok(Reply::Failed {reason,retry_after})
                 if reason == expected && retry_after == Some(expected_delay))
             );
         }
+        Ok(())
     }
 }
