@@ -33,3 +33,9 @@ The tool checks database integrity and foreign keys, retained evidence and saved
 The snapshot contains retained workspace evidence and saved lookup data, not separately held Case A image packages. Keep those packages private and back them up separately within their retention limits. Compare image digests where the original bytes are available. Original versions, receipt times, unique image bytes and decisions missing from all backups may be irrecoverable. A new fetch or import cannot recreate the original receipt time. See [operations and recovery](architecture.md#adr-006--operations-and-recovery) for the wider drill and its limits.
 
 The operation uses private local offline directories. On Unix it synchronizes the created parent directory as well as output files and directories. Process interruption checks do not establish power-loss durability, and this procedure makes no such guarantee.
+
+## Recorded synthetic drill
+
+The integrated [ADR-006](architecture.md#adr-006--operations-and-recovery) drill used one revision with 1,000 local synthetic reports of 20 KiB each and ten saved synthetic lookups of 1,000 rows of 2 KiB each. The sums of file sizes were 258,048 bytes for the empty workspace, 23,506,944 bytes after reports, and 51,455,770 bytes with lookups. The original workspace included 40,970,010 bytes of blobs. The restored workspace occupied 51,455,770 bytes before the repeat import. The backup generation occupied 51,528,969 bytes.
+
+All case reports were compared after restore. Ten saved lookup handles opened with 1,000 accepted rows each, and repeating the first report left report results unchanged. Separately, both existing IRSA archives passed renewed Rust qualification. All six preview SHA-256 digests were unchanged. Those previews were not restored from this backup. This synthetic local drill is not a runtime or real-world benchmark and did not measure 300 images.

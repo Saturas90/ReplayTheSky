@@ -1139,6 +1139,7 @@ async function gcnImport(page, width, origin) {
   await expect(page.getByRole('heading', { name: 'Partial results' })).toBeVisible()
   await expect(page.locator('.gcn-status')).toContainText('1 report with gaps')
   await expect(page.locator('.gcn-problems')).toContainText('GCN 782 · v1 · Wrong version returned')
+  await expect(page.locator('.gcn-report')).toContainText(/2 new receipts.*1 rejected.*0 failed/)
   assert.deepEqual(posts, [{ ...command, operation: { import: ['782', '002'] } }])
   const { snapshot } = await (await fetch(progress)).json()
   assert.deepEqual(snapshot.pending, [{ number: '782', version: '1' }])
@@ -1203,7 +1204,8 @@ async function gcnResume(page, width, origin, dir, { pin, details, run, posts })
   await page.goto(origin + '/#gcn')
   await page.reload()
   await expect(page.locator('.gcn-problems')).toContainText('Wrong version')
-  assert.equal((await read()).run.id, run)
+  const first = (await read()).run
+  assert.equal(first.id, run)
   assert.equal(posts.length, 1)
   const resume = button(page, 'Resume')
   await resumeAcrossBack(page, origin)
@@ -1241,6 +1243,19 @@ async function gcnResume(page, width, origin, dir, { pin, details, run, posts })
     await page.getByRole('link', { name: /Open saved events/ }).click()
     await expect(page.locator('.rows li')).toHaveCount(4)
     await page.goBack()
+
+    // The later repair of 002 also releases 51 in this same action.
+    const prior = first.attempts.find((a) => a.request.circular?.number === '002')
+    assert.match(prior.sha256, /^[a-f0-9]{64}$/)
+    await unlink(join(dir, 'blobs', prior.sha256))
+    await page.getByLabel('Circular numbers').fill('51, 002')
+    await button(page, 'Fetch numbers').click()
+    await expect(page.locator('.gcn-problems')).toContainText(
+      'GCN 51 · Publication was pending at receipt',
+    )
+    await expect(page.locator('.gcn-report')).toContainText('1 pending at receipt')
+    await expect(page.getByText('Action complete')).toBeVisible()
+    await expect(page.locator('.gcn-status')).toContainText('0 pending')
   }
   await button(page, 'Check archive').click()
   await expect(page.getByText('Resume to confirm both pages are stable.')).toBeVisible()
@@ -1278,6 +1293,8 @@ async function gcnResume(page, width, origin, dir, { pin, details, run, posts })
   const stopped = await read()
   assert.equal(stopped.run.attempts.length, 1)
   assert.deepEqual(stopped.lastComplete, complete.lastComplete)
+  assert.equal(stopped.lastSuccessAt, complete.lastSuccessAt)
+  await expect(page.locator('.gcn-report')).toContainText(/0 new receipts.*0 rejected.*1 failed/)
   const count = posts.length
   const requests = []
   page.on('request', (request) => requests.push(request.url()))

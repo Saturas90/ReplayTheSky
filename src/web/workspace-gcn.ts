@@ -97,7 +97,7 @@ function result({ outcome }: Attempt) {
     if (outcome.rejected === 'WrongIdentity') return 'Wrong Circular returned'
     return 'Rejected · ' + outcome.rejected
   }
-  if ('pending' in outcome) return 'Publication pending · Check the saved evidence'
+  if ('pending' in outcome) return 'Publication was pending at receipt'
   if ('page' in outcome) return 'Numbers found · ' + outcome.page.numbers.join(', ')
   const { version, conflict, repeated } = outcome.published
   return [
@@ -115,7 +115,9 @@ function attempts(items: Attempt[]) {
   let saved = 0
   let repeated = 0
   let conflicts = 0
+  let rejected = 0
   let failed = 0
+  let pending = 0
   for (const item of items) {
     const { outcome } = item
     const name = requestName(item)
@@ -133,24 +135,21 @@ function attempts(items: Attempt[]) {
       if (outcome.published.conflict) conflicts++
       else continue
     } else if ('page' in outcome) continue
-    else if (!('pending' in outcome)) failed++
+    else if ('rejected' in outcome) rejected++
+    else if ('failed' in outcome) failed++
+    else pending++
     problems.append(el('p', name + ' · ' + description))
   }
-  return [
-    el(
-      'p',
-      saved +
-        ' new by file digest · ' +
-        repeated +
-        ' repeated by file digest · ' +
-        conflicts +
-        ' conflicts · ' +
-        failed +
-        ' failed',
-    ),
-    problems,
-    fold('Request history (' + items.length + ')', log),
+  // Identical bytes can earn a new receipt on the first verified public capture.
+  const counts = [
+    saved + (saved === 1 ? ' new receipt' : ' new receipts'),
+    repeated + ' repeated',
+    rejected + ' rejected',
+    failed + ' failed',
   ]
+  if (pending) counts.push(pending + ' pending at receipt')
+  if (conflicts) counts.push(conflicts + (conflicts === 1 ? ' conflict' : ' conflicts'))
+  return [el('p', counts.join(' · ')), problems, fold('Request history (' + items.length + ')', log)]
 }
 
 let warningHours = 24

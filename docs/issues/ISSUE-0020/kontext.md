@@ -24,10 +24,22 @@ Round 1 matched restore-r1/. R1 through R8 were addressed per restore-r1/finding
 
 Round 2 confirmed R1 through R8. restore-r2/ matched. R9 through R12 addressed in restore-r2/findings.md and fix.diff. Five counterchecks failed first. Then 94 Rust tests and quick checks passed.
 
+Round 3 confirmed all corrections on restore-r3/ without findings. Offline npm run verify passed with unchanged restore-input/ and all 191 Cargo tests including private checks and doctest, 65 Vitest tests, 31 Playwright tests and the replay and workspace suites. No required check was skipped. [Windows verification](https://github.com/Saturas90/ReplayTheSky/actions/runs/50778313439) passed at 03f61e6.
+
+### Unit 2
+
+A file upload and the first verified public capture can have the same digest and distinct receipts. See src/adapters/sqlite/gcn/requests.rs:273,319 and src/web/workspace-gcn.ts:143. A new receipt does not imply a new file. A later unsuccessful request must not advance the last successful action or archive window. Verify summaries, reasons, warning boundaries and saved results against the actual operational records.
+
+The extended GCN browser check first failed on the old counts. After correction, npm run build and node scripts/rust-ui.mjs workspace-tests passed all 13 scenarios, including partial results, a stopped request and unchanged last success at both screen sizes. cargo test --locked --offline --test gcn_import --test fink_sync --test recovery passed 61 tests. A formatting warning was corrected. npm run lint, cargo fmt --check and cargo clippy --locked --offline --all-targets -- -D warnings passed.
+
+The [size and restore drill](../../recovery.md#recorded-synthetic-drill) used a local Rust harness against 03f61e6. SqliteStore::open_synthetic, capture and resume published 1,000 padded local reports together. Ten complete refreshes of one named object carried 10,000 distinct detection IDs. Compare cases at 2026-03-22T04:35:00Z before and after recovery, reopen each saved handle, then reimport report 100000 ten hours later and compare reports. The run passed. Separately, cargo run --locked --offline --quiet --example qualify_ztf and comparison with the previous local output verified both packages and all six preview digests. No network or user workspace was needed.
+
+Round 1 found no blockers. The H1 counterexample first failed when a later repair released an earlier capture in the same action. The summary and request history now distinguish publication pending at receipt from current work. All 13 workspace scenarios and npm run lint passed again.
+
 ## Vertagt
 
 None.
 
 ## Stand
 
-Unit 1 accepted on 1290dea plus the recovery changes. Round 3 confirmed all corrections on restore-r3/ without findings. Offline npm run verify passed with unchanged restore-input/ and all 191 Cargo tests including private checks and doctest, 65 Vitest tests, 31 Playwright tests and the replay and workspace suites. No required check was skipped. Continue with the import health and integrated drill evidence in unit 2.
+ISSUE-0020 accepted on 03f61e6 plus the seven files in health-commit/. Review closed at health-r1/ with H1 resolved. The unchanged health-input/ passed offline npm run verify including formatting, Clippy with warnings denied, 191 Cargo tests, 65 Vitest tests, 31 Playwright tests and the replay and workspace suites. All six private previews were checked on both screens. No required check was skipped. No production recovery, off-device rotation or power loss was tested. Next, check hosted Verify and proceed to ISSUE-0022.
