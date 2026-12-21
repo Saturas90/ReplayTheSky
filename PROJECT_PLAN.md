@@ -45,6 +45,19 @@ P0 denotes the core experience or a correctness gate. P1 is also required for th
 | C3 | Compare rule extraction to classifications or optional model extraction on held-out text | Demand measurable recall improvement at a fixed false-link budget. Require cited spans, constrained schema and units, unknown output, prompt/model versions, cache, cost cap and a model-free path. Text is inert. No model can authorize actions or confirm an association. |
 | C4 | Select a location or rotate the sky, then separately try a sourced distance sample | Validate an independent horizon direction or an interpretable host separation with uncertainty before adding a view. Keep the 2D chart complete without distances. |
 
+Selected imports, explicit Fink refresh, saved revisions and qualified image display are already available. Network access, costs and external notification delivery need separate authorization. Optional Rubin, horizon and distance ideas remain in C2 and C4 outside these issues.
+
+| Goal | Issues |
+| --- | --- |
+| Receive Circulars and WXT Notices | 0030–0033 |
+| Query and refresh Fink automatically | 0034–0035 |
+| Record exact-version availability and gaps | 0028–0029 |
+| Reassess observations and corrections | 0036 |
+| Notify after false-alarm evaluation | 0038–0039 |
+| Retrieve bound observation images | 0040–0041 |
+| Extract unresolved text optionally with AI | 0042–0043 |
+| Measure lead against public mentions | 0027, 0037 |
+
 Gravitational-wave probability maps, neutrino regions, moving targets and wide localizations need their own error models and controls before matching. Defer accounts, billing, extensive permissions, telescope control, bulk survey mirrors and a self-managed Kafka cluster until a distinct need emerges.
 
 ## Task register
@@ -79,14 +92,29 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | [ISSUE-0024](docs/issues/ISSUE-0024.md) | Rust maintenance · Remove avoidable clones and make failure handling explicit | DONE | — | M | 0005, 0011 | — |
 | ISSUE-0025 | [Audit Rust ownership and failure handling across the repository](docs/issues/ISSUE-0025/kontext.md) | DONE | P1 | M | 0019, 0024 | B |
 | ISSUE-0026 | [Remove unnecessary Rust copies and explicit unwrap calls](docs/issues/ISSUE-0026/kontext.md) | DONE | P1 | M | 0025 | — |
+| ISSUE-0027 | Define and test offline the availability and lead measurement protocol using frozen examples and [evaluation limits](docs/acceptance.md#evaluation-after-b). Distinguish corrected versions and unknown arrival | READY | P2.1 | S | 0023 | C |
+| ISSUE-0028 | Record exact-version receipt evidence and clock provenance. A missing version cannot inherit another version's time | BACKLOG | P2.1 | M | 0027 | C |
+| ISSUE-0029 | Show capture gaps and failures alongside availability. An interrupted recording remains visibly incomplete after restart | BACKLOG | P2.1 | S | 0028 | C |
+| ISSUE-0030 | Automatically replay recorded Circulars and separate WXT Notices. Duplicates and reconnect gaps remain observable | BACKLOG | P2.1 | M | 0029 | C |
+| ISSUE-0031 | Compare recorded reception with [archive polling](docs/data-sources.md#discovery-and-resumption). Report latency and gaps separately without claiming completeness | BACKLOG | P2.1 | S | 0030 | C |
+| ISSUE-0032 | With explicit consent enable automatic live Circular and WXT Notice capture with separate schema and version checks. Persist each message and offset before acknowledgement and recover after interruption | BACKLOG | P2.1 | M | 0031 | C |
+| ISSUE-0033 | Compare live and HTTP polling latency for the same Circular revision and determine whether live is earlier. Compare WXT with its own archive where available. Report gaps separately without backdating | BACKLOG | P2.1 | S | 0032 | C |
+| ISSUE-0034 | Automatically run bounded Fink lookups only for new authorized events with a valid cone or name. Empty or invalid authorization makes no request. Replay and reads never initiate requests | BACKLOG | P2.1 | M | 0030, 0013 | C |
+| ISSUE-0035 | Automatically refresh Fink after empty or populated results with bounded retries and visible failure and staleness. Preserve exact IDs and receipt times separately from manual refresh | BACKLOG | P2.1 | S | 0034 | C |
+| ISSUE-0036 | Automatically update the current assessment on new evidence, corrections and withdrawals without reselection and make the change traceable. Reopening an earlier pinned revision yields its original result | BACKLOG | P2.1 | M | 0035, 0017 | C |
+| ISSUE-0037 | Evaluate independent prospective held-out events under 0027. Lead is first explicit public mention of the same association minus first reproducible eligible suggestion. Require strict availability, show coverage denominator, exclusions and evidence bounds. No A/B or synthetic measurements or discovery claims | BACKLOG | P2.1 | M | 0033, 0036 | C |
+| ISSUE-0038 | Predeclare the interesting candidate selection rule and measure false alarms per covered UTC day on adjudicated held-out cases. Account for duplicates and withdrawals | BACKLOG | P2.2 | S | 0036 | C |
+| ISSUE-0039 | Enable notifications after separate authorization using the same frozen selection rule as 0038. Repeated candidates deduplicate and withdrawals produce an explicit update | BACKLOG | P2.2 | M | 0038 | C |
+| ISSUE-0040 | Qualify automatic observation image retrieval against [exact binding](docs/data-sources.md#image-binding) and rights. A mismatched exposure or unresolved rights shows no image | BACKLOG | P2.2 | S | 0035, 0015 | C |
+| ISSUE-0041 | Automatically fetch and display qualified images. A failed or unqualified retrieval leaves an explanatory state | BACKLOG | P2.2 | M | 0040 | C |
+| ISSUE-0042 | Compare optional extraction for unresolved text with rules on held-out examples. Measure recall and false links with cited spans and inert untrusted text | BACKLOG | P2.3 | S | 0027 | C |
+| ISSUE-0043 | Offer qualified optional model extraction for unresolved text with cited spans and a model-free path. Model output cannot authorize actions or confirm associations | BACKLOG | P2.3 | M | 0042 | C |
 
 A task moves from BACKLOG to READY only when every prerequisite has evidence and required inputs are available. Claim it as IN_PROGRESS, submit it for REVIEW after checks and mark DONE only on acceptance. Return review failures to IN_PROGRESS. Record concrete impediments as BLOCKED, then reassess readiness when resolved. Reopen on invalidated evidence. Never recycle IDs.
 
 ### Sequence and ownership
 
-Start at 0001 and follow the A chain through 0005. For one session at a time, take the highest priority ready task. Give the map branch 0007–0009 first preference among equal choices, then prefer the longer unfinished chain to the release. Use the lowest ID for remaining ties. The integration path through 0010 → 0011 → 0016 and 0013 → 0017 joins the map in 0018. Real images via 0014–0015 and archive sync via 0012 must converge at 0019 before recovery and release. Run the cheap image qualification early if that uncertainty becomes the release constraint. The register in numeric order is also a valid serial dependency order.
-
-With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) could progress separately against the frozen snapshot contract. After 0011, GCN and Fink adapters have different source files. Serialize edits to shared schemas, fixtures, application wiring, lockfile, browser harness, register and README. Integrate and rerun boundary tests before advancing dependants.
+Take the highest priority ready task. Within conditional C, P2.1 precedes P2.2 and P2.3, then prefer the critical path and use the lowest ID for remaining ties. Run one experiment at a time. The measurement path runs 0027 → 0028 → 0029 → 0030 → 0031 → 0032 → 0033 → 0037 and also 0030 → 0034 → 0035 → 0036 → 0037. Notifications, images and model extraction do not block measurement. Historical A and B sequencing is in [project history](docs/project-history.md#sequence-and-ownership).
 
 ## Decisions at risk
 
@@ -102,38 +130,9 @@ With explicit authorization, 0007 (`src/web`) and 0010 (repository adapter) coul
 
 [Rust quick start](README.md#quick-start) and [tests](docs/ui-demo.md#tests).
 
-[Clocks](docs/issues/ISSUE-0019/kontext.md#stand), [Rust audit](docs/issues/ISSUE-0025/kontext.md#stand), [recovery](docs/issues/ISSUE-0020/kontext.md#stand) and [guide](docs/issues/ISSUE-0022/kontext.md#stand) passed. [B verification and limits](docs/issues/ISSUE-0023/verification.md) complete. [ISSUE-0026 Rust maintenance](docs/issues/ISSUE-0026/kontext.md) received technical acceptance. Next, scope one conditional C experiment.
+[Clocks](docs/issues/ISSUE-0019/kontext.md#stand), [Rust audit](docs/issues/ISSUE-0025/kontext.md#stand), [recovery](docs/issues/ISSUE-0020/kontext.md#stand) and [guide](docs/issues/ISSUE-0022/kontext.md#stand) passed. [B verification and limits](docs/issues/ISSUE-0023/verification.md) complete. [ISSUE-0026 Rust maintenance](docs/issues/ISSUE-0026/kontext.md) received technical acceptance. Next, start ISSUE-0027 offline using the frozen examples and existing evaluation contract. All other C issues remain backlog until their prerequisites and inputs are available.
 
-On 2026-12-19 the Rust preview gained local ZTF image trios and the shared UI with rewind and focus corrections. See [UI demo](docs/ui-demo.md) for checks and limits.
-
-On 2026-12-18 a cross-issue local UI prototype passed its verification and image-free browser checks, with one intentional image-dependent skip. This historical result does not change issue acceptance or the register.
-
-On 2026-12-19, work started on the approved [ISSUE-0001 implementation plan](docs/issues/ISSUE-0001/implementation-plan.md). The isolated TypeScript baseline at `384579f` passed `npm ci` and `npm run check` with 13 tests. This baseline predates the probe.
-
-On 2026-12-19, all five units of ISSUE-0001 passed independent review and the project checks. On the final CLI change against `b1f422a`, `npm ci` succeeded and `npm run probe -- fixtures/a/position.json` returned the four A1 fields for GCN/44075/FXT at (149.9287°, 0.4177°) with a 10″ radius. Both `npm test -- tests/core` and `npm run check` passed all 64 tests. The [implementation record](docs/issues/ISSUE-0001/implementation-plan.md#implementation-record) includes failures, corrections and limits. Human acceptance of `c5ea619` was recorded on 2026-12-19. See the [closure summary](docs/issues/ISSUE-0001/summary.md). This made ISSUE-0002 eligible for implementation.
-
-**Delivery A · Technical acceptance, 2026-12-19.** Verified locally on ea6debf plus the Rust integration. See [checks and limits](docs/ui-demo.md#tests).
-
-- [0002](docs/issues/ISSUE-0002/kontext.md#stand) preserves exact IDs and reveals the 10″ refinement at 04:35 UTC.
-- [0003](docs/issues/ISSUE-0003/kontext.md#stand) finds a candidate at 2.6824″. Report support leaves physical identity open.
-- [0004](docs/issues/ISSUE-0004/kontext.md#stand) opens at 04:34 with `npm run demo:rust:pilot`. Both layouts passed rewind and reload.
-- [0005](docs/issues/ISSUE-0005/kontext.md#stand) shows a 2.075455 mag difference and exposure-specific image states.
-
-**Delivery B · [Map and replay](docs/sky-map-and-replay.md#using-the-frozen-demo).**
-
-- [0007](docs/issues/ISSUE-0007/kontext.md#stand) synchronizes the Rust snapshot, map and list.
-- [0008](docs/issues/ISSUE-0008/kontext.md#stand) adds local fields, circles and angular scales.
-- [0009](docs/issues/ISSUE-0009/kontext.md#stand) separates clocks and restores views on Back.
-- [0010](docs/issues/ISSUE-0010/kontext.md#stand) publishes verified SQLite revisions and resumes interrupted work.
-- [0011](docs/issues/ISSUE-0011/kontext.md#stand) opens pinned Circulars and passages.
-- [0016](docs/issues/ISSUE-0016/kontext.md#stand) reconciles versions and positions.
-- [0013](docs/issues/ISSUE-0013/kontext.md#stand) adds explicit Fink refresh and exact ZTF histories.
-- [0017](docs/issues/ISSUE-0017/kontext.md#stand) tracks alternatives, withdrawals and event history.
-- [0012](docs/issues/ISSUE-0012/kontext.md#stand) imports GCN numbers and archive windows.
-- [0018](docs/issues/ISSUE-0018/kontext.md#stand) adds event filters and local visit changes.
-- [0021](docs/issues/ISSUE-0021/kontext.md#stand) verifies clean CI on Windows.
-- [0014](docs/issues/ISSUE-0014/kontext.md#stand) verifies both IRSA trios.
-- [0015](docs/issues/ISSUE-0015/kontext.md#stand) displays the six private cutouts with provenance and synthetic delivery in `npm run demo:rust:irsa`.
+Historical delivery evidence is preserved in [project history](docs/project-history.md).
 
 ### Implementation prompt
 
@@ -145,8 +144,4 @@ On 2026-12-19, all five units of ISSUE-0001 passed independent review and the pr
 
 ## Planning check
 
-On 2026-12-18 a local documentation check matched the original README SHA-256, resolved relative links and headings, parsed the JSON examples and confirmed one ready task, an acyclic register and seven detailed tickets. Haversine controls gave 2.6824006″ and 3.4630497″. The supplied JD values round to the selected seconds under the UTC assumption. On local Node, ordinary numeric decoding collapsed the two ID1 tokens to one number. The product test must catch that failure through the URL boundary.
-
-A desk walkthrough started 0001 with one normalized position and no optical seed. A delayed v1 could add history without displacing v2. The real 46458 texts match, so the changed-position control uses separate synthetic data. A failed image left the measurement and source usable. Rewinding from 23:10 to 07:59 required resetting search, scale, selection and pending reads as well as removing the optical point. Independent review found no critical or high issues. Its four medium and two low findings clarified repeat searches, independent named requests, incomplete replies, the import-to-browser path, time evidence and task order. These are design checks. No application or user study has run.
-
-Removed three early costs from the delivery path to A. Streaming adds little before reliable version capture, a survey background requires image registration before it helps and model extraction needs a measured deterministic baseline. Remaining uncertainties are documented historical availability, per-exposure image verification and reuse rights. The earlier case archive was absent. Its original trigger logic could not be inspected. [A1](docs/acceptance.md#case-a) tests the independent path directly.
+The original [planning check](docs/project-history.md#planning-check) is preserved with the historical evidence.
