@@ -154,3 +154,5 @@ Use A and B for development only. Before testing, freeze rules, K, search horizo
 | Lead | First explicit public mention of the same association minus first reproducible eligible proposal, report median, distribution and positive count | Matched cases with both bounds and adequate prior coverage. Report excluded and censored cases, including missed proposals. |
 
 Compare against the earliest documented qualifying mention across the declared sources, including other aliases. [44081](https://gcn.nasa.gov/circulars/44081) and [44082](https://gcn.nasa.gov/circulars/44082) already discuss an optical explanation before 44084. Investigate identity before choosing a baseline. Naming a particular ZTF observation and proposing an optical association are different endpoints. Neither the synthetic schedule nor two selected demonstrations measure discovery performance or when researchers first knew.
+
+See the [offline availability and lead protocol](issues/ISSUE-0027/protocol.md) for reproduction and controls.

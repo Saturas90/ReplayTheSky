@@ -92,8 +92,8 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | [ISSUE-0024](docs/issues/ISSUE-0024.md) | Rust maintenance · Remove avoidable clones and make failure handling explicit | DONE | — | M | 0005, 0011 | — |
 | ISSUE-0025 | [Audit Rust ownership and failure handling across the repository](docs/issues/ISSUE-0025/kontext.md) | DONE | P1 | M | 0019, 0024 | B |
 | ISSUE-0026 | [Remove unnecessary Rust copies and explicit unwrap calls](docs/issues/ISSUE-0026/kontext.md) | DONE | P1 | M | 0025 | — |
-| ISSUE-0027 | Define and test offline the availability and lead measurement protocol using frozen examples and [evaluation limits](docs/acceptance.md#evaluation-after-b). Distinguish corrected versions and unknown arrival | READY | P2.1 | S | 0023 | C |
-| ISSUE-0028 | Record exact-version receipt evidence and clock provenance. A missing version cannot inherit another version's time | BACKLOG | P2.1 | M | 0027 | C |
+| ISSUE-0027 | Define and test the [offline availability and lead protocol](docs/issues/ISSUE-0027/protocol.md) using frozen examples and [evaluation limits](docs/acceptance.md#evaluation-after-b). Distinguish corrected versions and unknown arrival | DONE | P2.1 | S | 0023 | C |
+| ISSUE-0028 | Record exact-version receipt evidence and clock provenance. A missing version cannot inherit another version's time | READY | P2.1 | M | 0027 | C |
 | ISSUE-0029 | Show capture gaps and failures alongside availability. An interrupted recording remains visibly incomplete after restart | BACKLOG | P2.1 | S | 0028 | C |
 | ISSUE-0030 | Automatically replay recorded Circulars and separate WXT Notices. Duplicates and reconnect gaps remain observable | BACKLOG | P2.1 | M | 0029 | C |
 | ISSUE-0031 | Compare recorded reception with [archive polling](docs/data-sources.md#discovery-and-resumption). Report latency and gaps separately without claiming completeness | BACKLOG | P2.1 | S | 0030 | C |
@@ -130,7 +130,7 @@ Take the highest priority ready task. Within conditional C, P2.1 precedes P2.2 a
 
 [Rust quick start](README.md#quick-start) and [tests](docs/ui-demo.md#tests).
 
-[Clocks](docs/issues/ISSUE-0019/kontext.md#stand), [Rust audit](docs/issues/ISSUE-0025/kontext.md#stand), [recovery](docs/issues/ISSUE-0020/kontext.md#stand) and [guide](docs/issues/ISSUE-0022/kontext.md#stand) passed. [B verification and limits](docs/issues/ISSUE-0023/verification.md) complete. [ISSUE-0026 Rust maintenance](docs/issues/ISSUE-0026/kontext.md) received technical acceptance. Next, start ISSUE-0027 offline using the frozen examples and existing evaluation contract. All other C issues remain backlog until their prerequisites and inputs are available.
+[Clocks](docs/issues/ISSUE-0019/kontext.md#stand), [Rust audit](docs/issues/ISSUE-0025/kontext.md#stand), [recovery](docs/issues/ISSUE-0020/kontext.md#stand) and [guide](docs/issues/ISSUE-0022/kontext.md#stand) passed. [B verification and limits](docs/issues/ISSUE-0023/verification.md) complete. [Rust maintenance](docs/issues/ISSUE-0026/kontext.md) and the [offline protocol](docs/issues/ISSUE-0027/kontext.md#stand) passed. Next, start ISSUE-0028 with exact-version receipts and clock provenance.
 
 Historical delivery evidence is preserved in [project history](docs/project-history.md).
 
