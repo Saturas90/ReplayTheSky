@@ -553,6 +553,14 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
                 };
                 let initial = read(&store)?;
                 assert_eq!(initial.assessed.view.cases.reports.len(), 1);
+                let evidence = store.receipt_evidence(&revision, at, &[])?;
+                let key = &initial.assessed.view.cases.reports[0].payload_sha256;
+                let capture = evidence
+                    .circulars()
+                    .get(key)
+                    .and_then(|e| e.public_capture.as_ref())
+                    .ok_or("missing intent proof")?;
+                assert_eq!(capture.received_at, at);
                 with_scratch(|target| {
                     let generation = target.join("generation");
                     let copy = target.join("copy");
@@ -573,6 +581,15 @@ fn original_circular_pin_survives_upgrade_and_interrupted_remote_capture() -> Te
                 let reopened = SqliteStore::open(dir, Circulars)?;
                 assert!(matches!(read(&reopened), Err(StoreError::Unavailable)));
                 fs::write(path, bytes)?;
+                let restored = reopened.receipt_evidence(&revision, at, &[])?;
+                assert_eq!(
+                    restored
+                        .circulars()
+                        .get(key)
+                        .and_then(|e| e.public_capture.as_ref())
+                        .map(|r| &r.operation),
+                    Some(&capture.operation)
+                );
                 assert_eq!(
                     serde_json::to_value(read(&reopened)?)?,
                     serde_json::to_value(initial)?

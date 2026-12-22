@@ -284,7 +284,7 @@ impl SqliteStore<Circulars> {
                     .is_some()
             };
             if (plausible(at) || !plausible(captured.received_at))
-                && public_capture(&self.db, &prior.operation, &prior.hash, at, doc)?
+                && public_capture(&self.db, &prior.operation, &prior.hash, at, doc)?.is_some()
             {
                 return Ok(Some(prior.operation));
             }

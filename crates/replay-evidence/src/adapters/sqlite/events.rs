@@ -83,6 +83,18 @@ impl SqliteStore<Circulars> {
         cutoff: Tai,
     ) -> Result<Vec<Input>> {
         let tx = self.db.unchecked_transaction()?;
+        let selected = Self::select_releases(&tx, revision, clock, cutoff, None)?;
+        tx.commit()?;
+        self.load_inputs(selected)
+    }
+
+    pub(super) fn select_releases(
+        tx: &Connection,
+        revision: &str,
+        clock: ReportClock,
+        cutoff: Tai,
+        mut later: Option<&mut Vec<Capture>>,
+    ) -> Result<Vec<Capture>> {
         // A pre-upgrade gap has only a receipt bound. A lost edition may
         // have been released arbitrarily earlier than that receipt.
         if tx
@@ -133,9 +145,9 @@ impl SqliteStore<Circulars> {
                         v.edited_at,v.published_at,v.payload_sha256,0,
                         m.operation IS NOT NULL AND o.operation IS NOT NULL
                         AND r.state='published' AND r.received_at=o.received_at
-                        AND r.request=o.request AND r.sha256=o.sha256
+                        AND r.request=o.request
                         AND v.payload_sha256 IS o.payload_sha256 AND l.received_at IS o.received_at,
-                        o.received_at,o.request,o.payload_sha256,l.received_at
+                        o.received_at,o.request,o.payload_sha256,l.received_at,r.sha256 IS o.sha256
                  FROM pinned JOIN receipts r USING(operation)
                  LEFT JOIN members m ON m.operation=r.operation AND m.revision=?1
                  LEFT JOIN expected o ON o.operation=r.operation
@@ -206,6 +218,25 @@ impl SqliteStore<Circulars> {
                         None => None,
                     };
                     if excluded(date, &[2, 15])? {
+                        // Only the independent comparison needs candidates
+                        // beyond its horizon. A damaged reference stays
+                        // unknown and must not invalidate an earlier view.
+                        if let Some(later) = later.as_deref_mut()
+                            && let Some(saved) = saved
+                            && origin_date.is_some()
+                            && row.get::<_, bool>(11)?
+                            && row.get::<_, bool>(16)?
+                            && let Ok(capture) = Capture::member(row)
+                            && let Some(doc) = &capture.document
+                            && saved.number == doc.number
+                            && saved.version == doc.token
+                            && saved.created_on.as_deref().map(parse_time).transpose()
+                                == Ok(doc.published_at)
+                            && saved.edited_on.as_deref().map(parse_time).transpose()
+                                == Ok(doc.edited_at)
+                        {
+                            later.push(capture);
+                        }
                         continue;
                     }
                 }
@@ -245,14 +276,22 @@ impl SqliteStore<Circulars> {
                     return Err(StoreError::Unavailable);
                 }
                 let instant = instant.ok_or(StoreError::Unavailable)?;
+                // Once the exact edition is proven, a subsequent wrapper
+                // outside this receipt prefix cannot improve its first proof.
+                // Check its wrapper digest only after the independent
+                // identities and receipt clocks agree on that exclusion.
                 if clock == ReportClock::Public
-                    && !gcn::public_capture(
-                        &tx,
-                        &capture.operation,
-                        &capture.hash,
-                        received_at,
-                        doc,
-                    )?
+                    && seen.contains(saved.payload_sha256.as_str())
+                    && Tai::from_utc(received_at).is_some_and(|at| at > cutoff)
+                {
+                    continue;
+                }
+                if !row.get::<_, bool>(16)? {
+                    return Err(StoreError::Unavailable);
+                }
+                if clock == ReportClock::Public
+                    && gcn::public_capture(tx, &capture.operation, &capture.hash, received_at, doc)?
+                        .is_none()
                 {
                     continue;
                 }
@@ -263,7 +302,6 @@ impl SqliteStore<Circulars> {
                 }
             }
         }
-        tx.commit()?;
         // A later wrapper hash, receipt sequence or database row id must
         // never decide a tie between simultaneously released editions.
         selected.sort_unstable_by(|(a, x), (b, y)| {
@@ -274,7 +312,7 @@ impl SqliteStore<Circulars> {
                     .cmp(&y.document.as_ref().map(|d| &d.payload_sha256))
             })
         });
-        self.load_inputs(selected.into_iter().map(|(_, c)| c).collect())
+        Ok(selected.into_iter().map(|(_, c)| c).collect())
     }
 
     // Both sides use their own receipt clock. A damaged or missing later

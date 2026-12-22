@@ -494,6 +494,23 @@ fn restart_replays_only_the_received_prefix_and_keeps_mismatched_clocks_separate
         );
         let full = store.cases(&rev, later)?;
         assert_eq!(full.reports.len(), 3);
+        let evidence = store.receipt_evidence(&rev, later, &[])?;
+        assert_eq!(evidence.circulars().len(), full.reports.len());
+        for report in &full.reports {
+            let edition = evidence
+                .circulars()
+                .get(&report.payload_sha256)
+                .ok_or("lost variant")?;
+            assert!(edition.public_capture.is_none() && edition.release.is_none());
+            let first = edition.received().ok_or("missing first receipt")?;
+            let expected = report.receipt().ok_or("missing case receipt")?;
+            assert_eq!(first.received_at, expected.received_at);
+            assert_eq!(first.sha256, expected.sha256);
+        }
+        assert_eq!(
+            store.receipt_evidence(&rev, at()?, &[])?.circulars().len(),
+            1
+        );
         assert_eq!(full.trigger_discrepancies, warning);
         assert_eq!(
             full.reports.iter().filter(|r| r.has_alternatives).count(),
@@ -502,6 +519,10 @@ fn restart_replays_only_the_received_prefix_and_keeps_mismatched_clocks_separate
         assert_eq!(store.published_run(&rev)?, json!(full));
         let expired = "2027-06-28T00:00:00Z".parse()?;
         assert!(store.cases(&rev, expired).is_err());
+        assert!(matches!(
+            store.receipt_evidence(&rev, expired, &[]),
+            Err(StoreError::InvalidRecord)
+        ));
         assert!(store.reconciled_cases(&rev, expired).is_err());
         assert_eq!(store.read(&rev, expired)?.len(), future.len());
         let earlier = store
@@ -509,6 +530,10 @@ fn restart_replays_only_the_received_prefix_and_keeps_mismatched_clocks_separate
             .revision
             .ok_or("lost raw receipt")?;
         assert!(store.cases(&earlier, later).is_err());
+        assert!(matches!(
+            store.receipt_evidence(&earlier, later, &[]),
+            Err(StoreError::Unavailable)
+        ));
         assert_eq!(store.read(&earlier, later)?.len(), future.len() + 1);
         assert_eq!(store.published_run(&rev)?, json!(full));
         assert!(matches!(

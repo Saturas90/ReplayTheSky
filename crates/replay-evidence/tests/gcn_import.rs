@@ -1,15 +1,28 @@
 #[path = "support/database.rs"]
 mod database;
 use database::{TestResult, with_scratch};
-use replay_evidence::adapters::{circulars::Circulars, sqlite::SqliteStore};
+use replay_evidence::adapters::{
+    circulars::Circulars,
+    sqlite::{
+        SqliteStore,
+        evidence::{Origin, ReceiptEvidence},
+    },
+};
 use replay_evidence::app::gcn::*;
 use replay_evidence::app::{MAX_DATA_BYTES, Rejection, StoreError};
 use replay_evidence::app::{Repository, Retention, Status};
 use replay_evidence::core::{
-    Delivery, Request as Evidence, UtcTime,
+    Delivery,
+    Mode::{StrictPublic, StrictReceived},
+    Request as Evidence, UtcTime,
     events::EventFilter,
+    lead::{Exclusion, Mention, Pair, Proposal, Sample},
     reconciliation::Status::{Current, Earlier},
-    reports::ReportClock::{Archive, Public},
+    reports::{
+        Basis,
+        ReportClock::{Archive, Public},
+    },
+    time::{self, Tai},
 };
 use rusqlite::Connection;
 use std::time::Duration;
@@ -125,6 +138,14 @@ fn edition_dates_and_out_of_order_receipts_rebuild_independent_event_histories()
         let v1 = report(1, None, "first group")?;
         let first = store.import_gcn(select(&["46458"]), &mut recorded(at("13:20:00")?, &v2))?;
         let pin = first.run.revision.ok_or("missing v2")?;
+        // The text is identical in both editions. Neither v1's later
+        // retrieval nor the creation field on v2 can date missing v1.
+        assert!(
+            store
+                .receipt_evidence(&pin, edited - one_ns, &[])?
+                .circulars()
+                .is_empty()
+        );
         let filter = EventFilter::default();
         let missing = store.events_on(&pin, at("12:30:00")?, Public, None, &filter)?;
         assert!(missing.assessed.view.cases.reports.is_empty());
@@ -133,6 +154,131 @@ fn edition_dates_and_out_of_order_receipts_rebuild_independent_event_histories()
         let prior = prior.run.attempts.last().ok_or("missing v1 attempt")?;
         let again = store.import_gcn(select(&["46458"]), &mut recorded(at("13:30:00")?, &v2))?;
         let revision = again.run.revision.ok_or("missing v1")?;
+        drop(store);
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let evidence = store.receipt_evidence(&revision, at("13:31:00")?, &[])?;
+        assert_eq!(ReceiptEvidence::CONVERSION, time::VERSION);
+        assert_eq!(evidence.revision(), revision);
+        assert_eq!(evidence.through().utc(), Some(at("13:31:00")?));
+        assert_eq!(evidence.circulars().len(), 2);
+        let find = |token| {
+            evidence
+                .circulars()
+                .iter()
+                .find(|(_, e)| e.number == "46458" && e.version.as_deref() == Some(token))
+                .ok_or("missing exact edition")
+        };
+        let (original, one) = find("1")?;
+        let (correction, two) = find("2")?;
+        for (edition, attempt, requested, basis, date) in [
+            (
+                one,
+                prior,
+                Some("1"),
+                Basis::CreatedOn,
+                "2026-12-16T12:09:04.400Z",
+            ),
+            (
+                two,
+                &first.run.attempts[0],
+                None,
+                Basis::EditedOn,
+                "2026-12-16T13:08:16.224Z",
+            ),
+        ] {
+            let release = edition.release.as_ref().ok_or("missing release")?;
+            assert_eq!((release.basis, release.utc.as_str()), (basis, date));
+            let receipt = edition.received().ok_or("missing receipt")?;
+            assert_eq!(receipt.operation, attempt.handle);
+            assert_eq!(receipt.received_at, attempt.received_at);
+            assert_eq!(Some(&receipt.sha256), attempt.sha256.as_ref());
+            let Origin::Gcn {
+                request,
+                requested_at,
+            } = &receipt.origin
+            else {
+                return Err("unverified GCN capture".into());
+            };
+            assert_eq!((request.number(), request.version()), ("46458", requested));
+            assert_eq!(*requested_at, attempt.requested_at);
+        }
+        let released = store.receipt_evidence(&pin, edited, &[])?;
+        let report = released
+            .circulars()
+            .get(correction)
+            .ok_or("missing public edit")?;
+        assert!(report.received().is_none() && report.public_capture.is_none());
+        assert!(report.release.is_some());
+        assert!(
+            !store
+                .receipt_evidence(&pin, at("13:31:00")?, &[])?
+                .circulars()
+                .contains_key(original)
+        );
+
+        // Arithmetic control for an invented endpoint, not a Case B claim.
+        let pair = Pair {
+            episode: "episode",
+            candidate: "candidate",
+        };
+        let tick = |utc| Tai::from_utc(utc).ok_or("unsupported test time");
+        let inputs = [correction.as_str()];
+        let proposals =
+            [tick(created)?, tick(edited)?, tick(at("13:20:00")?)?].map(|at| Proposal {
+                pair,
+                at,
+                inputs: &inputs,
+            });
+        let mentions = [Mention {
+            pair,
+            edition: original,
+        }];
+        for (clock, expected) in [(StrictPublic, edited), (StrictReceived, at("13:20:00")?)] {
+            let lead = evidence
+                .lead(clock, pair, Sample::CoveredMatch, &proposals, &mentions)
+                .map_err(|why| format!("missing bound: {why:?}"))?;
+            assert_eq!(lead.proposed_at, tick(expected)?);
+            assert_eq!(lead.first_mention, tick(created)?..=tick(created)?);
+        }
+        assert_eq!(
+            released.lead(
+                StrictReceived,
+                pair,
+                Sample::CoveredMatch,
+                &proposals,
+                &mentions
+            ),
+            Err(Exclusion::UnavailableInputs)
+        );
+        let horizon = at("12:30:00")?;
+        let proposed = [Proposal {
+            pair,
+            at: tick(horizon)?,
+            inputs: &[original],
+        }];
+        let compare = |prefix: &ReceiptEvidence<'_>, claims: &[Mention<'_>]| {
+            prefix
+                .lead(StrictPublic, pair, Sample::CoveredMatch, &proposed, claims)
+                .map(|lead| lead.first_mention)
+        };
+        let prefix = store.receipt_evidence(&revision, horizon, &[])?;
+        assert!(!prefix.circulars().contains_key(correction));
+        let claims = [original, correction].map(|edition| Mention { pair, edition });
+        assert_eq!(
+            compare(&prefix, &claims),
+            Ok(tick(created)?..=tick(created)?)
+        );
+        assert_eq!(compare(&prefix, &claims[1..]), Err(Exclusion::NoMention));
+        assert_eq!(
+            compare(
+                &prefix,
+                &[Mention {
+                    pair,
+                    edition: "missing"
+                }]
+            ),
+            Err(Exclusion::UnknownPublication)
+        );
         store.acknowledge_events(&revision)?;
         let run = store.published_run(&revision)?;
         let early = store.events_on(&pin, at("12:30:00")?, Public, None, &filter)?;
@@ -188,6 +334,23 @@ fn edition_dates_and_out_of_order_receipts_rebuild_independent_event_histories()
                     .ok_or("missing hash")?,
             );
             std::fs::write(&path, "changed")?;
+            if clock == Public {
+                let damaged = store.receipt_evidence(&revision, horizon, &[])?;
+                assert_eq!(
+                    compare(&damaged, &claims),
+                    Err(Exclusion::UnknownPublication)
+                );
+                assert!(
+                    !store
+                        .receipt_evidence(&revision, edited - one_ns, &[])?
+                        .circulars()
+                        .contains_key(correction)
+                );
+                assert!(matches!(
+                    store.receipt_evidence(&revision, edited, &[]),
+                    Err(StoreError::Unavailable)
+                ));
+            }
             assert_eq!(serde_json::to_value(read(edited - one_ns)?)?, before);
             std::fs::remove_file(&path)?;
             assert_eq!(serde_json::to_value(read(edited - one_ns)?)?, before);
@@ -327,6 +490,41 @@ fn a_public_capture_belongs_only_to_its_own_pin_and_never_uses_a_files_receipt()
                 Ok(())
             };
             check_excluded()?;
+            let local_only = store.receipt_evidence(&local, captured, &[])?;
+            let (key, upload) = local_only
+                .circulars()
+                .first_key_value()
+                .ok_or("missing file")?;
+            assert!(upload.release.is_none() && upload.public_capture.is_none());
+            // The later live capture proves no release date for this
+            // version. Its mention still censors a local proposal.
+            let prefix = store.receipt_evidence(&pin, created, &[])?;
+            let pair = Pair {
+                episode: "episode",
+                candidate: "candidate",
+            };
+            assert_eq!(
+                prefix.lead(
+                    StrictReceived,
+                    pair,
+                    Sample::CoveredMatch,
+                    &[Proposal {
+                        pair,
+                        at: prefix.through(),
+                        inputs: &[key]
+                    }],
+                    &[Mention { pair, edition: key }],
+                ),
+                Err(Exclusion::UnknownPublication)
+            );
+            let evidence = store.receipt_evidence(&pin, captured, &[])?;
+            let edition = evidence.circulars().get(key).ok_or("missing edition")?;
+            assert!(edition.release.is_none());
+            assert_eq!(edition.received().map(|r| r.received_at), Some(created));
+            assert_eq!(
+                edition.public_capture.as_ref().map(|r| r.received_at),
+                Some(captured)
+            );
             let public = read(&pin, captured, Public)?;
             assert_eq!(public.assessed.assessment.decisions[0].at, captured);
             assert_eq!(
@@ -414,6 +612,13 @@ fn a_public_capture_belongs_only_to_its_own_pin_and_never_uses_a_files_receipt()
             // Old, checksummed attempts without a mode remain operational
             // evidence but cannot prove a public capture.
             replace_attempt(&serde_json::to_vec(&(attempt, None::<Validator>))?)?;
+            let legacy = store.receipt_evidence(&pin, captured, &[])?;
+            assert!(
+                legacy
+                    .circulars()
+                    .get(key)
+                    .is_some_and(|e| e.public_capture.is_none())
+            );
             assert!(
                 read(&pin, captured, Public)?
                     .assessed
@@ -438,6 +643,42 @@ fn a_public_capture_belongs_only_to_its_own_pin_and_never_uses_a_files_receipt()
 
 #[test]
 fn a_repeated_wrapper_cannot_replace_the_first_public_capture_on_a_damaged_pin() -> TestResult {
+    for damage in [
+        "UPDATE gcn_attempts SET sha256='broken' WHERE receipt=?",
+        "UPDATE report_origins SET sha256=printf('%064d',0) WHERE operation=?",
+    ] {
+        with_scratch(|dir| {
+            let mut store = SqliteStore::open(dir, Circulars)?;
+            let first: UtcTime = "2026-03-22T01:00:00Z".parse()?;
+            let repeated = first + Duration::from_secs(3600);
+            let mut fetch = |at, group| {
+                let bytes = serde_json::json!({
+                    "circularId":732, "version":1, "eventId":group,
+                    "createdOn":first.timestamp_millis() - 1
+                })
+                .to_string();
+                store.import_gcn(select(&["732"]), &mut recorded(at, bytes.as_bytes()))
+            };
+            let original = fetch(first, "one")?;
+            let again = fetch(repeated, "two")?;
+            let revision = again.run.revision.ok_or("missing second wrapper")?;
+            let db = Connection::open(dir.join("evidence.sqlite3"))?;
+            assert_eq!(db.execute(damage, [&again.run.attempts[0].handle])?, 1);
+            let prefix = store.receipt_evidence(&revision, first, &[])?;
+            let capture = prefix
+                .circulars()
+                .values()
+                .next()
+                .and_then(|report| report.public_capture.as_ref())
+                .ok_or("lost first proof")?;
+            assert_eq!(capture.operation, original.run.attempts[0].handle);
+            assert!(matches!(
+                store.receipt_evidence(&revision, repeated, &[]),
+                Err(StoreError::Unavailable)
+            ));
+            Ok(())
+        })?;
+    }
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
         let first: UtcTime = "2026-03-22T01:00:00Z".parse()?;
@@ -607,6 +848,10 @@ fn a_repeated_fetch_after_restart_does_not_change_membership() -> TestResult {
         ));
         assert_eq!(store.latest()?.as_deref(), Some(pin.as_str()));
         assert_eq!(store.read(&pin, at)?.len(), 1);
+        assert!(matches!(
+            store.receipt_evidence(&pin, at, &[]),
+            Err(StoreError::DifferentProfile)
+        ));
         assert!(
             store
                 .events_on(&pin, at, Public, None, &EventFilter::default())?
@@ -683,6 +928,23 @@ fn a_later_capture_can_first_verify_an_edit_after_an_early_reply() -> TestResult
                 .revision
                 .ok_or("missing third pin")?;
             assert_eq!(second, third);
+            let first_pin = store.receipt_evidence(&first, edited, &[])?;
+            let (key, initial) = first_pin
+                .circulars()
+                .first_key_value()
+                .ok_or("missing early receipt")?;
+            assert!(initial.release.is_none() && initial.public_capture.is_none());
+            let corrected =
+                store.receipt_evidence(&second, early + Duration::from_secs(3600), &[])?;
+            let edition = corrected
+                .circulars()
+                .get(key)
+                .ok_or("missing verified edit")?;
+            assert_eq!(edition.received().map(|r| r.received_at), Some(early));
+            assert_eq!(
+                edition.public_capture.as_ref().map(|r| r.received_at),
+                Some(early + Duration::from_secs(3600))
+            );
             let tick = chrono::TimeDelta::nanoseconds(1);
             for (pin, at, count) in [
                 (&first, edited, 0),

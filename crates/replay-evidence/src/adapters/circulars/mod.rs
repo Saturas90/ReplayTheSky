@@ -66,6 +66,26 @@ impl Publication {
             &self.body,
         ))
     }
+
+    fn verify(&self, doc: &crate::app::DocumentVersion) -> Result<()> {
+        if self.number != doc.number
+            || self.version != doc.token
+            || self.created != doc.published_at
+            || self.edited != doc.edited_at
+            || format!("{:x}", Sha256::digest(self.payload()?)) != doc.payload_sha256
+        {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(())
+    }
+}
+
+/// Check the publication itself, independently of any saved extraction.
+pub(super) fn verify_edition(input: &Input) -> Result<()> {
+    let doc = input.document.as_ref().ok_or(StoreError::Unavailable)?;
+    decode::decode(&input.request, &input.bytes, ReportClock::Public)
+        .map_err(|_| StoreError::Unavailable)?
+        .verify(doc)
 }
 
 impl Pipeline for Circulars {
@@ -172,14 +192,7 @@ fn replay_with(
                 sha256: input.sha256.clone(),
             })
         } else {
-            if source.number != doc.number
-                || source.version != doc.token
-                || source.created != doc.published_at
-                || source.edited != doc.edited_at
-                || format!("{:x}", Sha256::digest(source.payload()?)) != doc.payload_sha256
-            {
-                return Err(StoreError::Unavailable);
-            }
+            source.verify(doc)?;
             let (available_by, basis) = clock
                 .release(
                     source.version.as_deref(),

@@ -41,6 +41,47 @@ impl SqliteStore<Circulars> {
             .map(|(assessed, _)| assessed)
     }
 
+    fn pinned_lookup(
+        &self,
+        revision: &str,
+        bound: Tai,
+        pin: LookupPin<'_>,
+    ) -> Result<(Fink, Reconciled)> {
+        // A pin from another publication can contribute prior work
+        // only when its whole report membership belongs to this view.
+        if pin.revision!=revision && self.db.prepare(
+            "SELECT 1 FROM members prior WHERE prior.revision=?1 AND NOT EXISTS (
+                SELECT 1 FROM members here WHERE here.revision=?2 AND here.operation=prior.operation)"
+        )?.exists(params![pin.revision,revision])? {
+            return Err(StoreError::UnknownRevision);
+        }
+        let (journal, original) = self.open_fink(
+            pin.revision,
+            pin.report_sha256,
+            pin.mode,
+            schema::existing,
+            Some((pin.handle, bound.utc().ok_or(StoreError::InvalidRecord)?)),
+        )?;
+        let head = journal.load(pin.handle)?;
+        if Tai::from_utc(head.at()?).is_none_or(|t| t > bound) {
+            return Err(StoreError::UnknownRevision);
+        }
+        Ok((journal, original))
+    }
+
+    /// Read the verified pages without deriving a new assessment.
+    pub(in crate::adapters::sqlite) fn lookup_run(
+        &self,
+        revision: &str,
+        bound: Tai,
+        pin: LookupPin<'_>,
+    ) -> Result<Run> {
+        let (journal, _) = self.pinned_lookup(revision, bound, pin)?;
+        let run = journal.restore(pin.handle, None)?;
+        journal.verify_witnesses(&run, &journal.load(pin.handle)?)?;
+        Ok(run)
+    }
+
     // Keep the already resolved, direct claim scopes for the display index.
     // Links and withdrawals move into the assessment as usual.
     pub(in crate::adapters::sqlite) fn assessed_with_scopes(
@@ -55,25 +96,7 @@ impl SqliteStore<Circulars> {
             if clock != ReportClock::Received {
                 return Err(StoreError::InvalidRecord);
             }
-            // A pin from another publication can contribute prior work
-            // only when its whole report membership belongs to this view.
-            if pin.revision!=revision && self.db.prepare(
-                "SELECT 1 FROM members prior WHERE prior.revision=?1 AND NOT EXISTS (
-                    SELECT 1 FROM members here WHERE here.revision=?2 AND here.operation=prior.operation)"
-            )?.exists(params![pin.revision,revision])? {
-                return Err(StoreError::UnknownRevision);
-            }
-            let (journal, original) = self.open_fink(
-                pin.revision,
-                pin.report_sha256,
-                pin.mode,
-                schema::existing,
-                Some((pin.handle, cutoff)),
-            )?;
-            let head = journal.load(pin.handle)?;
-            if Tai::from_utc(head.at()?).is_none_or(|t| t > bound) {
-                return Err(StoreError::UnknownRevision);
-            }
+            let (journal, original) = self.pinned_lookup(revision, bound, pin)?;
             Some((pin, journal, original))
         } else {
             None

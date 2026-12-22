@@ -177,7 +177,7 @@ pub(in crate::adapters::sqlite) fn public_capture(
     hash: &str,
     received_at: UtcTime,
     doc: &crate::app::DocumentVersion,
-) -> Result<bool> {
+) -> Result<Option<(CircularRequest, UtcTime)>> {
     let matches = |job: &CircularRequest| {
         job.number() == doc.number
             && (job.version().is_none() || job.version() == doc.token.as_deref())
@@ -206,7 +206,7 @@ pub(in crate::adapters::sqlite) fn public_capture(
             serde_json::from_slice(&raw).map_err(|_| StoreError::Unavailable)?;
         let owner = attempt.handle == operation;
         if owner && mode != Some(Mode::Live) {
-            return Ok(false);
+            return Ok(None);
         }
         let accepted = match &attempt.outcome {
             Outcome::Published {
@@ -240,7 +240,10 @@ pub(in crate::adapters::sqlite) fn public_capture(
         if !consistent || attempt.received_at != received_at {
             return Err(StoreError::Unavailable);
         }
-        return Ok(true);
+        let Request::Circular(request) = attempt.request else {
+            return Err(StoreError::Unavailable);
+        };
+        return Ok(Some((request, attempt.requested_at)));
     }
 
     // Publication can commit immediately before the attempt is journalled.
@@ -258,12 +261,12 @@ pub(in crate::adapters::sqlite) fn public_capture(
         if conflicting_reference {
             return Err(StoreError::Unavailable);
         }
-        return Ok(false);
+        return Ok(None);
     };
     let state: Journal =
         serde_json::from_slice(&checked(raw)?).map_err(|_| StoreError::Unavailable)?;
     if state.run.mode != Mode::Live {
-        return Ok(false);
+        return Ok(None);
     }
     let capture = state.captured.ok_or(StoreError::Unavailable)?;
     if capture.handle != operation
@@ -274,7 +277,7 @@ pub(in crate::adapters::sqlite) fn public_capture(
     {
         return Err(StoreError::Unavailable);
     }
-    Ok(true)
+    Ok(Some((capture.request, capture.requested_at)))
 }
 
 pub(super) fn previous(

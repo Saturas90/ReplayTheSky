@@ -2,6 +2,7 @@
 //! are private operational data. No provider identifier is ever a path.
 mod events;
 pub use events::{EventView, Visit};
+pub mod evidence;
 mod facts;
 mod files;
 mod gcn;

@@ -642,9 +642,134 @@ fn revalidation_is_scoped_and_never_completes_an_unverified_live_time() -> TestR
             Outcome::Failed(Failure::Format)
         );
         assert_eq!(wrong_mode.last_success_at, Some(script.clock));
+        let pin = LookupPin {
+            revision: &revision,
+            report_sha256: &report,
+            mode: Mode::Live,
+            handle: &validated.handle,
+        };
+        let pins = [
+            pin,
+            LookupPin {
+                handle: &wrong_mode.handle,
+                ..pin
+            },
+        ];
+        let evidence = store.receipt_evidence(&revision, script.clock, &pins)?;
+        let [checked, rejected] = evidence.lookups() else {
+            return Err("missing lookup scope".into());
+        };
+        assert!(rejected.responses.is_empty());
+        let [reply] = checked.responses.as_slice() else {
+            return Err("expected one revalidated response".into());
+        };
+        assert_eq!(reply.received_at, script.clock);
+        assert_eq!(reply.revalidated_from.as_ref(), Some(&original.handle));
         let mut other = store.fink(&revision, &report, Mode::Synthetic)?;
         let result = other.refresh(&mut Script::new("08:15:00", [Reply::NotModified])?)?;
         assert_eq!(result.attempts[0].outcome, Outcome::Failed(Failure::Format));
+        let synthetic = LookupPin {
+            mode: Mode::Synthetic,
+            handle: &result.handle,
+            ..pin
+        };
+        assert!(matches!(
+            store.receipt_evidence(&revision, at("08:15:00")?, &[synthetic]),
+            Err(StoreError::DifferentProfile)
+        ));
+        Ok(())
+    })
+}
+
+#[test]
+fn frozen_inputs_bind_equal_response_bytes_to_the_exact_search_and_arrival() -> TestResult {
+    use replay_evidence::core::{
+        Mode::{StrictPublic, StrictReceived},
+        lead::{Exclusion, Pair, Proposal, Sample},
+        time::Tai,
+    };
+    with_scratch(|dir| {
+        let mut store = SqliteStore::open(dir, Circulars)?;
+        let (revision, report) = selected(&mut store, &format!("{POSITION} {NAMED}"))?;
+        let mut sync = store.fink(&revision, &report, Mode::Live)?;
+        let arrived = at("08:00:00.123456789")?;
+        let mut script = Script::new("07:59:59", [page("[]"), page("[]")])?;
+        script.response_time = Some(arrived);
+        let saved = sync.refresh(&mut script)?;
+        let [cone, history] = saved.attempts.as_slice() else {
+            return Err("expected cone and named lookup".into());
+        };
+        assert_eq!(cone.sha256, history.sha256);
+        drop(sync);
+        drop(store);
+        let store = SqliteStore::open(dir, Circulars)?;
+        let pin = LookupPin {
+            revision: &revision,
+            report_sha256: &report,
+            mode: Mode::Live,
+            handle: &cone.handle,
+        };
+        let before = arrived - chrono::TimeDelta::nanoseconds(1);
+        assert!(matches!(
+            store.receipt_evidence(&revision, before, &[pin]),
+            Err(StoreError::UnknownRevision)
+        ));
+        let other = "0".repeat(64);
+        assert!(matches!(
+            store.receipt_evidence(
+                &revision,
+                arrived,
+                &[LookupPin {
+                    report_sha256: &other,
+                    ..pin
+                }]
+            ),
+            Err(StoreError::UnknownRevision)
+        ));
+        let evidence = store.receipt_evidence(&revision, arrived, &[pin])?;
+        let [lookup] = evidence.lookups() else {
+            return Err("unexpected lookup count".into());
+        };
+        let [response] = lookup.responses.as_slice() else {
+            return Err("unselected response".into());
+        };
+        assert_eq!(lookup.refresh, saved.refresh);
+        assert_eq!(response.query, cone.query);
+        assert_ne!(response.query, history.query);
+        assert_eq!(response.page, 1);
+        assert_eq!(response.sha256, cone.sha256);
+        assert_eq!(response.requested_at, at("07:59:59")?);
+        assert_eq!(response.received_at, arrived);
+        let pair = Pair {
+            episode: "episode",
+            candidate: "candidate",
+        };
+        for mode in [StrictReceived, StrictPublic] {
+            for (key, utc, exclusion) in [
+                (&history.handle, arrived, Exclusion::UnavailableInputs),
+                (&cone.handle, before, Exclusion::UnavailableInputs),
+                (&cone.handle, arrived, Exclusion::NoMention),
+            ] {
+                let proposal = Proposal {
+                    pair,
+                    at: Tai::from_utc(utc).ok_or("unsupported time")?,
+                    inputs: &[key],
+                };
+                assert_eq!(
+                    evidence.lead(mode, pair, Sample::CoveredMatch, &[proposal], &[]),
+                    Err(exclusion)
+                );
+            }
+        }
+        let db = Connection::open(dir.join("fink.sqlite3"))?;
+        db.execute(
+            "UPDATE events SET query='{}' WHERE handle=?",
+            [&cone.handle],
+        )?;
+        assert!(matches!(
+            store.receipt_evidence(&revision, arrived, &[pin]),
+            Err(StoreError::Unavailable)
+        ));
         Ok(())
     })
 }
@@ -809,6 +934,41 @@ fn stopped_partial_and_empty_outcomes_remain_distinct_without_raw_diagnostics() 
         );
         let empty = sync.refresh(&mut Script::new("08:02:00", [page("[]")])?)?;
         assert_eq!(empty.attempts[0].outcome, Outcome::Empty);
+        // Partial responses can date the exact rows actually captured.
+        // An entirely quarantined page cannot supply a usable input.
+        let mut live = store.fink(&revision, &report, Mode::Live)?;
+        for (text, state, expected) in [
+            (row(FIRST), PageState::Truncated, Some(Outcome::Truncated)),
+            (
+                row(FIRST).replace('[', "[{},"),
+                PageState::Last,
+                Some(Outcome::Partial),
+            ),
+            ("[{}]".into(), PageState::Last, None),
+        ] {
+            let reply = Reply::Page {
+                bytes: text.into_bytes(),
+                state,
+                synthetic: None,
+                validator: None,
+            };
+            let saved = live.refresh(&mut Script::new("08:03:00", [reply])?)?;
+            let pin = LookupPin {
+                revision: &revision,
+                report_sha256: &report,
+                mode: Mode::Live,
+                handle: &saved.handle,
+            };
+            let evidence = store.receipt_evidence(&revision, saved.received_at, &[pin])?;
+            assert!(
+                evidence
+                    .lookups()
+                    .iter()
+                    .flat_map(|l| &l.responses)
+                    .map(|a| a.outcome)
+                    .eq(expected)
+            );
+        }
         Ok(())
     })
 }
