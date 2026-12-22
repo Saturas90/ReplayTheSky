@@ -1,5 +1,7 @@
 //! Sweep a selected recording. The timeline is additive, including failures
 //! and offset gaps. Only the edition index describes the final prefix.
+pub(crate) mod comparison;
+
 use crate::core::{UtcTime, reports::edition_key, time};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -32,14 +34,18 @@ impl Edition {
     }
 }
 
+pub(crate) struct Message {
+    pub sha256: String,
+    pub decoded: Result<Edition, String>,
+}
+
 pub(crate) enum Entry {
     Disconnect,
     Reconnect,
     Delivery {
         broker_at: Option<UtcTime>,
         processed_at: Option<UtcTime>,
-        sha256: String,
-        decoded: Result<Edition, String>,
+        message: Message,
     },
 }
 
@@ -177,7 +183,11 @@ pub(crate) fn sweep<'a>(
     let mut variants = BTreeMap::<_, BTreeSet<_>>::new();
     for row in records.iter() {
         if let Entry::Delivery {
-            decoded: Ok(edition),
+            message:
+                Message {
+                    decoded: Ok(edition),
+                    ..
+                },
             ..
         } = &row.entry
         {
@@ -201,8 +211,7 @@ pub(crate) fn sweep<'a>(
         let Entry::Delivery {
             broker_at,
             processed_at,
-            sha256,
-            decoded,
+            message: Message { sha256, decoded },
         } = &row.entry
         else {
             events.push(if matches!(row.entry, Entry::Disconnect) {

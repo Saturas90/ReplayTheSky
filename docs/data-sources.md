@@ -32,7 +32,7 @@ Use a versioned grammar for explicit event tokens, scoped instruments, labelled 
 
 Preserve disagreement. [44068](https://gcn.nasa.gov/circulars/44068) gives WXT trigger 12:30:18 UTC while 44075 gives 12:23:07 on March 21. Keep both statements and mark the discrepancy. Neither changes the publication sequence or prevents a location search. A statement that no counterpart was known yet does not rule out a later detection.
 
-Recorded Circulars and WXT Notices use the bounded [recording contract](issues/ISSUE-0030/kontext.md#user-guide). Local receipt and synthetic delivery use separate clocks. Neither establishes earlier historical availability.
+Recorded Circulars and WXT Notices use the bounded [recording contract](issues/ISSUE-0030/kontext.md#user-guide). The [offline comparison guide](issues/ISSUE-0031/kontext.md#user-guide) describes independent polling evidence. Local receipt and synthetic delivery use separate clocks. Neither establishes earlier historical availability.
 
 ### Discovery and resumption
 

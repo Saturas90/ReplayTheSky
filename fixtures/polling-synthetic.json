@@ -1,0 +1,54 @@
+{
+  "mode": "synthetic-strict-received",
+  "polls": [
+    {
+      "requestedAt": "2025-01-02T03:04:00Z",
+      "topic": "gcn.circulars",
+      "scope": "page",
+      "page": 1,
+      "result": { "scheduledAt": "2025-01-02T03:04:01Z", "status": "empty" }
+    },
+    {
+      "requestedAt": "2025-01-02T03:04:01Z",
+      "topic": "gcn.circulars",
+      "scope": "document",
+      "id": "0007000000000000000000003",
+      "version": "1",
+      "result": { "scheduledAt": "2025-01-02T03:04:02Z", "status": "failed" }
+    },
+    {
+      "requestedAt": "2025-01-02T03:04:02Z",
+      "topic": "gcn.notices.einstein_probe.wxt.alert",
+      "scope": "archive",
+      "result": { "scheduledAt": "2025-01-02T03:04:03Z", "status": "partial" }
+    },
+    {
+      "requestedAt": "2025-01-02T03:04:03Z",
+      "topic": "gcn.notices.einstein_probe.wxt.alert",
+      "scope": "archive",
+      "result": {
+        "scheduledAt": "2025-01-02T03:04:04Z",
+        "status": "success",
+        "hasMore": true,
+        "payloads": [
+          "{\"$schema\":\"https://gcn.nasa.gov/schema/v4.1.0/gcn/notices/einstein_probe/wxt/alert.schema.json\",\"instrument\":\"WXT\",\"id\":[\"0007000000000000000000003\"],\"record_number\":1,\"trigger_time\":\"2025-01-02T03:00:00Z\",\"ra\":77.25,\"dec\":-23.5,\"ra_dec_error\":0.125}",
+          "{\"$schema\":\"https://gcn.nasa.gov/schema/v4.1.0/gcn/notices/einstein_probe/wxt/alert.schema.json\",\"instrument\":\"WXT\",\"id\":[\"0007000000000000000000003\"],\"record_number\":2,\"trigger_time\":\"2025-01-02T02:59:54Z\",\"ra\":77.26,\"dec\":-23.5,\"ra_dec_error\":0.075}"
+        ]
+      }
+    },
+    {
+      "requestedAt": "2025-01-02T03:04:04Z",
+      "topic": "gcn.circulars",
+      "scope": "document",
+      "id": "0007000000000000000000003",
+      "version": "1",
+      "result": {
+        "scheduledAt": "2025-01-02T03:04:06Z",
+        "status": "success",
+        "payloads": [
+          "{\"circularId\":\"0007000000000000000000003\",\"version\":1,\"format\":\"text/plain\",\"subject\":\"Invented control\",\"body\":\"Synthetic report.\"}"
+        ]
+      }
+    }
+  ]
+}

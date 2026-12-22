@@ -1,4 +1,4 @@
-use replay_evidence::adapters::recording::replay;
+use replay_evidence::adapters::recording::{compare, replay};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -7,6 +7,7 @@ use std::process::Command;
 type Test = Result<(), Box<dyn std::error::Error>>;
 
 const CONTROL: &[u8] = include_bytes!("../../../fixtures/recording-synthetic.json");
+const POLLING: &[u8] = include_bytes!("../../../fixtures/polling-synthetic.json");
 const WXT: &str = "gcn.notices.einstein_probe.wxt.alert";
 const CIRCULAR: &str = "gcn.circulars";
 const AT: &str = "2025-01-02T03:04:01Z";
@@ -28,6 +29,18 @@ fn encode<T: Serialize>(records: &[T]) -> serde_json::Result<Vec<u8>> {
 fn real(records: &[Value]) -> Result<Value, Box<dyn std::error::Error>> {
     let bytes = encode(records)?;
     Ok(serde_json::from_slice(&replay(&bytes, None)?)?)
+}
+
+fn archive(polls: &[Value]) -> serde_json::Result<Vec<u8>> {
+    #[derive(Serialize)]
+    struct Archive<'a> {
+        mode: &'static str,
+        polls: &'a [Value],
+    }
+    serde_json::to_vec(&Archive {
+        mode: "strict-received",
+        polls,
+    })
 }
 
 fn notice(extra: &str) -> String {
@@ -82,10 +95,65 @@ fn cli_sweeps_the_control_without_erasing_reconnect_history() -> Test {
 }
 
 #[test]
+fn cli_compares_first_receipts_and_keeps_each_history_at_the_cutoff() -> Test {
+    let run = |cutoff: &str| -> Result<Value, Box<dyn std::error::Error>> {
+        let output = Command::new(env!("CARGO_BIN_EXE_recording"))
+            .args([
+                "--compare",
+                "../../fixtures/recording-synthetic.json",
+                "../../fixtures/polling-synthetic.json",
+                cutoff,
+            ])
+            .output()?;
+        assert!(output.status.success() && output.stderr.is_empty());
+        Ok(serde_json::from_slice(&output.stdout)?)
+    };
+    let before = run("2025-01-02T03:04:05Z")?;
+    assert_eq!(before["mode"], "synthetic-strict-received");
+    let archive = &before["archive"];
+    assert_eq!(archive[0]["status"], "empty");
+    assert_eq!(archive[1]["status"], "failed");
+    assert_eq!(archive[2]["status"], "partial");
+    assert_eq!(archive[3]["messages"].as_array().map(Vec::len), Some(2));
+    assert_eq!(archive[3]["hasMore"], true);
+    assert_eq!(archive[4]["status"], "pending");
+    assert!(archive[4].get("at").is_none());
+    assert_eq!(before["recording"][1]["events"][0]["event"], "disconnect");
+    assert_eq!(
+        before["recording"][4]["events"][0]["gapBefore"],
+        json!({"from":"42","through":"43"})
+    );
+    let unmatched = before["unmatched"].as_array().ok_or("missing unmatched")?;
+    assert_eq!(unmatched.len(), 1);
+    assert_eq!(unmatched[0]["topic"], CIRCULAR);
+    assert_eq!(unmatched[0]["recordingAt"], AT);
+    assert_eq!(unmatched[0].get("archiveAt"), Some(&Value::Null));
+    let after = run("2025-01-02T03:04:07Z")?;
+    for (view, count) in [(&before, 2), (&after, 3)] {
+        let latencies = view["latencies"].as_array().ok_or("missing latencies")?;
+        assert_eq!(latencies.len(), count);
+        for (version, ns) in [("1", "3000000000"), ("2", "-1000000000")] {
+            let pair = latencies
+                .iter()
+                .find(|row| row["topic"] == WXT && row["version"] == version)
+                .ok_or("missing WXT pair")?;
+            assert_eq!(pair["archiveMinusRecordingNs"], ns);
+            assert_eq!(pair["archiveAt"], "2025-01-02T03:04:04Z");
+        }
+        assert_eq!(view["archive"][1]["status"], "failed");
+    }
+    assert_eq!(after["unmatched"][0]["topic"], WXT);
+    assert_eq!(after["unmatched"][0]["hasAlternatives"], true);
+    assert_eq!(after["archive"][4]["status"], "success");
+    Ok(())
+}
+
+#[test]
 fn replacing_or_removing_the_entire_future_preserves_every_cold_prefix() -> Test {
     for s in 0..=7 {
         let cutoff = format!("2025-01-02T03:04:0{s}Z");
         let view = replay(CONTROL, Some(&cutoff))?;
+        let comparison = compare(CONTROL, POLLING, Some(&cutoff))?;
         for remove in [false, true] {
             let mut input: Value = serde_json::from_slice(CONTROL)?;
             let records = input["records"].as_array_mut().ok_or("missing records")?;
@@ -104,7 +172,32 @@ fn replacing_or_removing_the_entire_future_preserves_every_cold_prefix() -> Test
             if remove {
                 records.retain(|row| row["scheduledAt"].as_str() <= Some(&cutoff));
             }
-            assert_eq!(view, replay(&serde_json::to_vec(&input)?, Some(&cutoff))?);
+            let recording = serde_json::to_vec(&input)?;
+            assert_eq!(view, replay(&recording, Some(&cutoff))?);
+            let mut other: Value = serde_json::from_slice(POLLING)?;
+            let polls = other["polls"].as_array_mut().ok_or("missing polls")?;
+            if remove {
+                polls.retain(|p| p["requestedAt"].as_str() <= Some(&cutoff));
+            }
+            for poll in polls {
+                if poll["requestedAt"].as_str() > Some(&cutoff) {
+                    poll["topic"] = json!("invalid");
+                    poll["result"] = Value::Null;
+                } else if poll["result"]["scheduledAt"].as_str() > Some(&cutoff) {
+                    if remove {
+                        poll.as_object_mut()
+                            .ok_or("missing request")?
+                            .remove("result");
+                    } else {
+                        poll["result"] =
+                            json!({"scheduledAt":"2026-01-01T00:00:00Z","status":"unknown"});
+                    }
+                }
+            }
+            assert_eq!(
+                comparison,
+                compare(&recording, &serde_json::to_vec(&other)?, Some(&cutoff))?
+            );
         }
         let visible: Value = serde_json::from_slice(&view)?;
         assert_eq!(visible["batches"].as_array().map(Vec::len), Some(s));
@@ -135,6 +228,168 @@ fn replacing_or_removing_the_entire_future_preserves_every_cold_prefix() -> Test
         r#""scheduledAt":"2025-01-02T03:04:03Z""#,
     ] {
         assert!(replay(with_later(clock).as_bytes(), Some(AT)).is_err());
+    }
+    let stream = encode::<Value>(&[])?;
+    let pending = r#"{"mode":"strict-received","polls":[{"topic":"gcn.circulars","scope":"page","page":1,"requestedAt":"2025-01-02T03:04:01Z""#;
+    let selected = compare(&stream, format!("{pending}}}]}}").as_bytes(), Some(AT))?;
+    let later = format!(
+        r#"{pending},"result":{{"status":"empty","status":"failed","receivedAt":"2025-01-02T03:04:02Z"}}}}]}}"#
+    );
+    assert_eq!(selected, compare(&stream, later.as_bytes(), Some(AT))?);
+    assert!(compare(&stream, later.as_bytes(), None).is_err());
+    let ambiguous = format!(r#"{pending},"requested\u0041t":"2025-01-02T03:04:02Z"}}]}}"#);
+    assert!(compare(&stream, ambiguous.as_bytes(), Some(AT)).is_err());
+    Ok(())
+}
+
+#[test]
+fn comparison_keeps_versions_and_conflicting_publications_separate_across_the_leap() -> Test {
+    let start = "2016-12-31T23:59:58Z";
+    let first = "2016-12-31T23:59:59.000000001Z";
+    let end = "2017-01-01T00:00:00Z";
+    let exact = r#"{"circularId":"003","version":"2","body":"Same","eventId":"A"}"#;
+    let other = r#"{"circularId":"003","version":"2","body":"Different"}"#;
+    let absent = r#"{"circularId":"003","body":"Same"}"#;
+    let stream = encode(&[
+        json!({"topic":CIRCULAR,"receivedAt":end,"payload":exact}),
+        json!({"topic":CIRCULAR,"receivedAt":first,"brokerAt":start,"processedAt":end,"payload":exact}),
+        json!({"topic":CIRCULAR,"receivedAt":first,"payload":absent}),
+        json!({"topic":WXT,"receivedAt":start,"payload":exact}),
+    ])?;
+    let poll = |at: &str, payload: &str| {
+        json!({"requestedAt":start,"topic":CIRCULAR,
+        "scope":"document","id":"003","result":{"receivedAt":at,"status":"success","payloads":[payload]}})
+    };
+    let wrapped = r#"{"body":"Same","eventId":"B","circularId":"003","version":2}"#;
+    let polls = archive(&[
+        poll("2017-01-01T00:01:00Z", exact),
+        poll(first, other),
+        poll(end, wrapped),
+        poll(first, r#"{"circularId":"003","version":"1","body":"Same"}"#),
+    ])?;
+    let view: Value = serde_json::from_slice(&compare(&stream, &polls, None)?)?;
+    let matched = view["latencies"].as_array().ok_or("missing latencies")?;
+    assert_eq!(matched.len(), 1);
+    assert_eq!(matched[0]["version"], "2");
+    assert_eq!(matched[0]["hasAlternatives"], true);
+    assert_eq!(matched[0]["archiveMinusRecordingNs"], "1999999999");
+    assert_eq!(matched[0]["archiveAt"], end);
+    assert_eq!(matched[0]["recordingAt"], first);
+    let missing = view["unmatched"].as_array().ok_or("missing unmatched")?;
+    assert_eq!(missing.len(), 3);
+    assert!(
+        missing.iter().any(|e| e["version"].is_null()
+            && e["recordingAt"] == first
+            && e["archiveAt"].is_null())
+    );
+    assert_eq!(
+        missing
+            .iter()
+            .filter(|e| e["recordingAt"].is_null() && e["archiveAt"] == first)
+            .count(),
+        2
+    );
+    assert_eq!(view["recording"][0]["events"][0]["status"], "rejected");
+    assert_eq!(
+        view["archive"][2]["messages"][0]["sha256"],
+        format!("{:x}", Sha256::digest(wrapped.as_bytes()))
+    );
+    Ok(())
+}
+
+#[test]
+fn archive_acceptance_requires_the_requested_edition_even_with_a_matching_delivery() -> Test {
+    let wxt = notice(r#""id":["003"],"record_number":1"#);
+    for (topic, payload) in [
+        (CIRCULAR, r#"{"circularId":"003","version":1}"#),
+        (WXT, wxt.as_str()),
+    ] {
+        let stream = encode(&[json!({"topic":topic,"receivedAt":AT,"payload":payload})])?;
+        let poll = |id: &str, version: &str, text: &str| {
+            json!({
+            "topic":topic, "scope":"document", "id":id,"version":version,"requestedAt":AT,
+            "result":{"receivedAt":AT,"status":"success","payloads":[text]}})
+        };
+        let unknown = if topic == WXT {
+            notice(r#""id":["003"]"#)
+        } else {
+            r#"{"circularId":"003"}"#.into()
+        };
+        let polls = archive(&[
+            poll("3", "1", payload),
+            poll("003", "01", payload),
+            poll("003", "1", &unknown),
+            poll("003", "1", "hidden text"),
+            poll(
+                "003",
+                "1",
+                if topic == WXT {
+                    r#"{"circularId":"003","version":1}"#
+                } else {
+                    &wxt
+                },
+            ),
+        ])?;
+        let view: Value = serde_json::from_slice(&compare(&stream, &polls, None)?)?;
+        assert_eq!(view["latencies"], json!([]));
+        assert_eq!(view["unmatched"].as_array().map(Vec::len), Some(1));
+        let audit = view["archive"].as_array().ok_or("missing audit")?;
+        assert_eq!(audit.len(), 5);
+        for request in audit {
+            let message = &request["messages"][0];
+            assert_eq!(message["status"], "rejected");
+            assert!(message["reason"].is_string());
+        }
+        assert!(!view.to_string().contains("hidden text"));
+        let valid = archive(&[poll("003", "1", payload)])?;
+        let view: Value = serde_json::from_slice(&compare(&stream, &valid, Some(AT))?)?;
+        assert_eq!(view["latencies"][0]["archiveMinusRecordingNs"], "0");
+    }
+    Ok(())
+}
+
+#[test]
+fn poll_clocks_scope_and_response_shape_fail_closed() -> Test {
+    let stream = encode::<Value>(&[])?;
+    let page = json!({"topic":CIRCULAR, "scope":"page","page":1,"requestedAt":AT,
+        "result":{"receivedAt":AT,"status":"success"}});
+    let pages = archive(&[page])?;
+    let view: Value = serde_json::from_slice(&compare(&stream, &pages, None)?)?;
+    assert_eq!(view["latencies"], json!([]));
+    assert_eq!(view["unmatched"], json!([]));
+    assert!(compare(CONTROL, &pages, None).is_err());
+    assert!(compare(&stream, POLLING, None).is_err());
+    let valid = || {
+        json!({"topic":CIRCULAR, "scope":"document","id":"1","requestedAt":AT,
+        "result":{"receivedAt":AT,"status":"success","payloads":[r#"{"circularId":1}"#]}})
+    };
+    for (field, value) in [
+        ("requestedAt", json!("2025-01-02T03:04:02Z")),
+        ("requestedAt", Value::Null),
+        ("id", json!("hidden text")),
+        ("version", json!(-1)),
+        ("topic", json!({"gcn.circulars":null})),
+        ("scope", json!("archive")),
+        ("result", json!({"scheduledAt":AT,"status":"empty"})),
+    ] {
+        let mut row = valid();
+        row[field] = value;
+        assert!(compare(&stream, &archive(&[row])?, None).is_err());
+    }
+    for (field, value) in [
+        ("receivedAt", json!("2025-01-02T03:04:01-00:00")),
+        ("receivedAt", Value::Null),
+        ("receivedAt", json!("2025-01-02T03:04:01.0000000001Z")),
+        ("scheduledAt", json!(AT)),
+        ("status", json!("failed")),
+        ("status", json!("partial")),
+        ("payloads", json!([])),
+        ("payloads", json!(["{}", "{}"])),
+        ("payloads", json!([{}])),
+    ] {
+        let mut row = valid();
+        row["result"][field] = value;
+        assert!(compare(&stream, &archive(&[row])?, None).is_err());
     }
     Ok(())
 }
@@ -415,6 +670,17 @@ fn input_and_diagnostic_amplification_have_independent_budgets() -> Test {
     let mut bytes = br#"{"mode":"strict-received","records":[]}"#.to_vec();
     bytes.resize(replay_evidence::adapters::recording::MAX_BYTES + 1, b' ');
     assert!(replay(&bytes, None).is_err());
+    let stream = encode::<Value>(&[])?;
+    let mut large = archive(&[])?;
+    large.resize(replay_evidence::adapters::recording::MAX_BYTES + 1, b' ');
+    assert!(compare(&stream, &large, None).is_err());
+    let batch = |at: &str, n: usize| {
+        json!({"topic":WXT,"scope":"archive","requestedAt":AT,
+        "result":{"receivedAt":at,"status":"success","payloads":vec!["{}";n]}})
+    };
+    let polls = archive(&[batch(AT, 4096), batch("2025-01-02T03:04:02Z", 1)])?;
+    assert!(compare(&stream, &polls, Some(AT)).is_ok());
+    assert!(compare(&stream, &polls, None).is_err());
     let mut report = json!({"circularId":7});
     for i in 0..250 {
         report[i.to_string()] = json!(0);
