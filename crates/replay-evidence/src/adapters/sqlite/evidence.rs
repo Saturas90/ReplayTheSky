@@ -4,11 +4,12 @@ use super::{Capture, Circulars, LookupPin, SqliteStore, circulars, facts, gcn, s
 use crate::app::{
     Input, Pipeline, Result, StoreError,
     gcn::CircularRequest,
-    sync::{Attempt, Mode as Transport, Outcome},
+    sync::{Attempt, Mode as Transport, Outcome, Progress, Run, usable_response},
 };
 use crate::core::{
     Mode, Request, UtcTime,
     lead::{Dates, Exclusion, Lead, Mention, Pair, Proposal, Sample, Trial},
+    lookup::{Lookup as Query, Plan},
     reports::{Basis, ReportClock},
     time::{self, Format, Rounding, Tai, Time},
 };
@@ -112,9 +113,70 @@ impl Circular {
 pub struct Lookup<'a> {
     pub pin: LookupPin<'a>,
     pub refresh: String,
+    pub started_at: UtcTime,
+    /// Request progress at the selected handle, never survey coverage.
+    pub progress: Progress,
+    pub retry_at: Option<UtcTime>,
+    pub assessment_limited: bool,
+    /// First outstanding page per query, including requests never attempted.
+    pub missing_pages: Vec<(Query, u32)>,
+    /// Failed attempts remain in the history even after a successful retry.
+    /// Their end times do not establish availability.
+    pub failures: Vec<Attempt>,
+    /// Responses with rejected rows and no usable rows.
+    pub quarantined: Vec<Attempt>,
+    /// Empty continuing or truncated pages cannot establish an empty result.
+    pub incomplete_empty: Vec<Attempt>,
     /// Each sealed attempt handle identifies one exact query, page and
     /// response in this refresh, including a revalidation at its own time.
     pub responses: Vec<Attempt>,
+}
+
+impl<'a> Lookup<'a> {
+    fn from_run(pin: LookupPin<'a>, run: Run, plan: &Plan) -> Result<Self> {
+        let evaluation = run.evaluate(plan)?;
+        let progress = run.progress(&evaluation);
+        let missing_pages = evaluation
+            .requests
+            .into_iter()
+            .filter_map(|work| Some((work.query, work.next_page?)))
+            .collect();
+        let retry_at = run.retry_at();
+        let mut responses = Vec::new();
+        let mut failures = Vec::new();
+        let mut quarantined = Vec::new();
+        let mut incomplete_empty = Vec::new();
+        // Restore appends a page only for non-failed attempts. A partial
+        // page can still date its usable rows.
+        let mut pages = run.pages.iter();
+        for attempt in run.attempts {
+            if matches!(attempt.outcome, Outcome::Failed(_)) {
+                failures.push(attempt);
+                continue;
+            }
+            let page = pages.next().ok_or(StoreError::Unavailable)?;
+            if usable_response(page) {
+                responses.push(attempt);
+            } else if !page.quarantine.is_empty() {
+                quarantined.push(attempt);
+            } else {
+                incomplete_empty.push(attempt);
+            }
+        }
+        Ok(Self {
+            pin,
+            refresh: run.refresh,
+            started_at: run.started_at,
+            progress,
+            retry_at,
+            assessment_limited: run.assessment_limited,
+            missing_pages,
+            failures,
+            quarantined,
+            incomplete_empty,
+            responses,
+        })
+    }
 }
 
 /// Private operational evidence, never a browser view. The conversion
@@ -347,26 +409,8 @@ impl SqliteStore<Circulars> {
         }
         let mut lookups = vec![];
         for &pin in pins {
-            let saved = self.lookup_run(revision, through, pin)?;
-            // Restore appends a page for each non-failed attempt. Partial
-            // pages can evidence returned rows, never complete coverage.
-            let responses = saved
-                .attempts
-                .into_iter()
-                .filter(|a| !matches!(a.outcome, Outcome::Failed(_)))
-                .zip(saved.pages)
-                .filter(|(_, page)| {
-                    page.quarantine.is_empty()
-                        || !page.objects.is_empty()
-                        || !page.detections.is_empty()
-                })
-                .map(|(attempt, _)| attempt)
-                .collect();
-            lookups.push(Lookup {
-                pin,
-                refresh: saved.refresh,
-                responses,
-            });
+            let (run, plan) = self.lookup_run(revision, through, pin)?;
+            lookups.push(Lookup::from_run(pin, run, &plan)?);
         }
         Ok(ReceiptEvidence {
             revision,

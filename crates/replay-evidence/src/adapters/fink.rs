@@ -320,8 +320,8 @@ fn row(
     Ok(())
 }
 
-/// Decode one successful, one-based page. An empty array is a completed
-/// empty response. Invalid rows are never mistaken for a successful absence.
+/// Decode one successful, one-based page. An empty array establishes a
+/// completed empty page only with PageState::Last. Invalid rows are not absence.
 pub fn decode(
     query: &Lookup,
     bytes: &[u8],

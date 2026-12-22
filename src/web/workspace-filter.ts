@@ -102,11 +102,11 @@ function labelled(name: string, field: HTMLElement) {
   return label
 }
 
-export function clock(snapshot: Received, event?: string, savedAt?: string) {
+export function clock(snapshot: Received, event?: string, savedAt?: string | null) {
   const { cases, display, revision } = snapshot
   const editor = el('details', '', 'event-clock')
   const label = {
-    'strict-received': savedAt ? 'Report cutoff · ' : 'Received by ',
+    'strict-received': savedAt !== undefined ? 'Report cutoff · ' : 'Received by ',
     'strict-public': 'Public by ',
     reconstruction: 'Archive reconstruction · ',
   }[cases.mode]

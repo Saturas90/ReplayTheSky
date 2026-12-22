@@ -2,7 +2,7 @@ import type { Received, Span } from './workspace'
 import { citation, explanation, states, type Decision } from './workspace-decision'
 import { el, fold, link, options, utc, selectEvent } from './workspace-dom'
 import { eventField, eventList } from './workspace-events'
-import { lookupKey, route } from './workspace-fink'
+import { lookupKey, receiptLabel, route } from './workspace-fink'
 
 type Episode = {
   id: string
@@ -68,7 +68,7 @@ export function pinInfo(snapshot: Received) {
       'small',
       [
         lookup.mode === 'synthetic' ? 'Synthetic' : 'Fink',
-        utc(lookup.receivedAt),
+        receiptLabel(lookup),
         lookup.handle.slice(0, 8),
       ].join(' · '),
     ),

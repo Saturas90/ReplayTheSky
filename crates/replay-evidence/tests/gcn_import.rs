@@ -1877,11 +1877,14 @@ fn page_failure_and_a_crash_after_publication_resume_at_the_head() -> TestResult
         let saved = store.gcn_progress()?.ok_or("missing interrupted work")?;
         assert_eq!(saved.boundary, Some(Boundary::Interrupted));
         assert_eq!(saved.pending_count, 4);
+        assert_eq!(saved.run.progress, Progress::Pending);
+        assert_eq!(saved.last_success_at, None);
         assert!(matches!(
             saved.run.attempts[1].outcome,
             Outcome::Failed(Failure::Provider)
         ));
         let pin = store.latest()?.ok_or("missing first publication")?;
+        assert_eq!(saved.run.revision.as_ref(), Some(&pin));
         assert_eq!(store.resume()?.as_deref(), Some(pin.as_str()));
         assert_eq!(store.read(&pin, at)?.len(), 1);
         let mut source = script(at, |q| respond(q.request, &HEAD));

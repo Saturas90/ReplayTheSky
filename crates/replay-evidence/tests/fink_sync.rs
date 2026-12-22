@@ -480,6 +480,158 @@ fn retry_after_exponential_delay_and_retry_limit_survive_a_restart() -> TestResu
 }
 
 #[test]
+fn interrupted_lookup_keeps_its_missing_page_and_failed_retry_after_restart() -> TestResult {
+    use replay_evidence::core::{
+        Mode::{StrictPublic, StrictReceived},
+        lead::{Exclusion, Pair, Proposal, Sample},
+        time::Tai,
+    };
+    const CHILD: &str = "REPLAY_TEST_FINK_INTERRUPTION";
+    struct Interrupt {
+        clock: UtcTime,
+        page: u32,
+    }
+    impl Transport for Interrupt {
+        fn now(&self) -> UtcTime {
+            self.clock
+        }
+        fn fetch(&mut self, request: Request<'_>) -> Reply {
+            if request.page == self.page {
+                std::process::exit(67)
+            }
+            assert_eq!(request.page, 1);
+            Reply::Page {
+                bytes: row(FIRST).into_bytes(),
+                state: PageState::More,
+                synthetic: None,
+                validator: None,
+            }
+        }
+    }
+    let start = at("08:00:00")?;
+    if let Ok(stage) = std::env::var(CHILD) {
+        let path = std::env::current_dir()?;
+        assert_eq!(
+            path.parent().ok_or("temporary directory")?.canonicalize()?,
+            std::env::temp_dir().canonicalize()?
+        );
+        assert!(
+            path.file_name()
+                .is_some_and(|p| p.to_string_lossy().starts_with("replay-db-"))
+        );
+        let store = SqliteStore::open(".", Circulars)?;
+        let mut sync = store.fink(
+            &std::env::var("REPLAY_TEST_REVISION")?,
+            &std::env::var("REPLAY_TEST_REPORT")?,
+            Mode::Live,
+        )?;
+        sync.refresh(&mut Interrupt {
+            clock: start,
+            page: stage.parse()?,
+        })?;
+        panic!("child missed interruption");
+    }
+    for (missing, reason) in [(1, Failure::RateLimited), (2, Failure::Timeout)] {
+        with_scratch(|dir| {
+            let (revision, report) = selected(&mut SqliteStore::open(dir, Circulars)?, NAMED)?;
+            let child = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--exact",
+                    "interrupted_lookup_keeps_its_missing_page_and_failed_retry_after_restart",
+                ])
+                .current_dir(dir)
+                .env(CHILD, missing.to_string())
+                .env("REPLAY_TEST_REVISION", &revision)
+                .env("REPLAY_TEST_REPORT", &report)
+                .output()?;
+            assert_eq!(child.status.code(), Some(67), "{child:?}");
+            let store = SqliteStore::open(dir, Circulars)?;
+            let saved = store.saved_fink(&revision, &report, Mode::Live, None)?;
+            assert_eq!(saved.progress, Progress::Pending);
+            assert_eq!(saved.received_at, (missing == 2).then_some(start));
+            let mut sync = store.fink(&revision, &report, Mode::Live)?;
+            let mut retry = Script::new("08:01:00", [failed(reason)])?;
+            let blocked = sync.retry(&saved.handle, &mut retry)?;
+            assert_eq!(blocked.received_at, saved.received_at);
+            let mut finish = Script::new("08:02:00", [page(row(SECOND))])?;
+            let done = sync.retry(&saved.handle, &mut finish)?;
+            assert_eq!(finish.calls, [("ZTFtest".into(), missing)]);
+            let pin = LookupPin {
+                revision: &revision,
+                report_sha256: &report,
+                mode: Mode::Live,
+                handle: &saved.handle,
+            };
+            let deferred = LookupPin {
+                handle: &blocked.handle,
+                ..pin
+            };
+            assert!(matches!(
+                store.receipt_evidence(&revision, start, &[deferred]),
+                Err(StoreError::UnknownRevision)
+            ));
+            let final_pin = LookupPin {
+                handle: &done.handle,
+                ..pin
+            };
+            let evidence =
+                store.receipt_evidence(&revision, finish.clock, &[pin, deferred, final_pin])?;
+            let [old, waiting, complete] = evidence.lookups() else {
+                return Err("missing lookup prefix".into());
+            };
+            assert_eq!(old.started_at, start);
+            assert_eq!(old.progress, Progress::Pending);
+            assert!(old.failures.is_empty() && old.retry_at.is_none());
+            assert_eq!(waiting.progress, Progress::Deferred);
+            assert_eq!(waiting.retry_at, blocked.retry_at);
+            let [failure] = waiting.failures.as_slice() else {
+                return Err("missing failure".into());
+            };
+            assert_eq!(failure.outcome, Outcome::Failed(reason));
+            assert_eq!(failure.handle, blocked.handle);
+            assert_eq!(failure.received_at, retry.clock);
+            assert_eq!(failure.page, missing);
+            for lookup in [old, waiting] {
+                assert_eq!(lookup.responses.len(), usize::from(missing == 2));
+                let [(query, number)] = lookup.missing_pages.as_slice() else {
+                    return Err("missing page scope".into());
+                };
+                assert!(matches!(query, Lookup::History(id) if id.as_str() == "ZTFtest"));
+                assert_eq!(query, &failure.query);
+                assert_eq!(*number, missing);
+            }
+            assert_eq!(complete.progress, Progress::Complete);
+            assert!(complete.missing_pages.is_empty());
+            assert_eq!(complete.responses.len(), missing as usize);
+            assert_eq!(complete.failures.len(), 1);
+            let pair = Pair {
+                episode: "episode",
+                candidate: "candidate",
+            };
+            let proposal = Proposal {
+                pair,
+                at: Tai::from_utc(finish.clock).ok_or("unsupported time")?,
+                inputs: &[&failure.handle],
+            };
+            for mode in [StrictReceived, StrictPublic] {
+                assert_eq!(
+                    evidence.lead(
+                        mode,
+                        pair,
+                        Sample::CoveredMatch,
+                        std::slice::from_ref(&proposal),
+                        &[]
+                    ),
+                    Err(Exclusion::UnavailableInputs)
+                );
+            }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+#[test]
 fn pending_capture_survives_publication_failure_without_another_request() -> TestResult {
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
@@ -495,6 +647,7 @@ fn pending_capture_survives_publication_failure_without_another_request() -> Tes
         let initial = sync.latest()?.ok_or("missing latest Fink snapshot")?;
         assert_eq!(initial.progress, Progress::Pending);
         assert!(initial.attempts.is_empty());
+        assert_eq!(initial.received_at, None);
         db.execute_batch("DROP TRIGGER stop")?;
         drop(db);
         drop(sync);
@@ -660,6 +813,8 @@ fn revalidation_is_scoped_and_never_completes_an_unverified_live_time() -> TestR
             return Err("missing lookup scope".into());
         };
         assert!(rejected.responses.is_empty());
+        assert!(matches!(rejected.failures.as_slice(), [failure]
+            if failure.outcome == Outcome::Failed(Failure::Format)));
         let [reply] = checked.responses.as_slice() else {
             return Err("expected one revalidated response".into());
         };
@@ -740,6 +895,7 @@ fn frozen_inputs_bind_equal_response_bytes_to_the_exact_search_and_arrival() -> 
         assert_eq!(response.sha256, cone.sha256);
         assert_eq!(response.requested_at, at("07:59:59")?);
         assert_eq!(response.received_at, arrived);
+        assert_eq!(response.outcome, Outcome::Empty);
         let pair = Pair {
             episode: "episode",
             candidate: "candidate",
@@ -881,6 +1037,10 @@ fn each_batch_caps_pages_and_objects_and_keeps_remaining_work() -> TestResult {
 
 #[test]
 fn stopped_partial_and_empty_outcomes_remain_distinct_without_raw_diagnostics() -> TestResult {
+    use replay_evidence::core::{
+        Mode::{StrictPublic, StrictReceived},
+        lead::{Exclusion, Pair, Proposal, Sample},
+    };
     with_scratch(|dir| {
         let mut store = SqliteStore::open(dir, Circulars)?;
         let (revision, report) = selected(&mut store, NAMED)?;
@@ -935,7 +1095,7 @@ fn stopped_partial_and_empty_outcomes_remain_distinct_without_raw_diagnostics() 
         let empty = sync.refresh(&mut Script::new("08:02:00", [page("[]")])?)?;
         assert_eq!(empty.attempts[0].outcome, Outcome::Empty);
         // Partial responses can date the exact rows actually captured.
-        // An entirely quarantined page cannot supply a usable input.
+        // Only a completed page can supply an empty result.
         let mut live = store.fink(&revision, &report, Mode::Live)?;
         for (text, state, expected) in [
             (row(FIRST), PageState::Truncated, Some(Outcome::Truncated)),
@@ -945,6 +1105,9 @@ fn stopped_partial_and_empty_outcomes_remain_distinct_without_raw_diagnostics() 
                 Some(Outcome::Partial),
             ),
             ("[{}]".into(), PageState::Last, None),
+            ("[]".into(), PageState::Last, Some(Outcome::Empty)),
+            ("[]".into(), PageState::Truncated, None),
+            ("[]".into(), PageState::More, None),
         ] {
             let reply = Reply::Page {
                 bytes: text.into_bytes(),
@@ -952,14 +1115,69 @@ fn stopped_partial_and_empty_outcomes_remain_distinct_without_raw_diagnostics() 
                 synthetic: None,
                 validator: None,
             };
-            let saved = live.refresh(&mut Script::new("08:03:00", [reply])?)?;
+            let mut script = Script::new("08:03:00", [reply])?;
+            if state == PageState::More {
+                script.replies.push_back(page(row(FIRST)));
+            }
+            let mut saved = live.refresh(&mut script)?;
+            if state == PageState::More {
+                let [first, second] = saved.attempts.as_slice() else {
+                    return Err("empty page prevented continuation".into());
+                };
+                assert_eq!(second.page, 2);
+                assert_eq!(saved.progress, Progress::Complete);
+                saved = live.read(&first.handle)?;
+            }
             let pin = LookupPin {
                 revision: &revision,
                 report_sha256: &report,
                 mode: Mode::Live,
                 handle: &saved.handle,
             };
-            let evidence = store.receipt_evidence(&revision, saved.received_at, &[pin])?;
+            let evidence = store.receipt_evidence(&revision, saved.cutoff, &[pin])?;
+            let [lookup] = evidence.lookups() else {
+                return Err("missing pinned lookup".into());
+            };
+            let pair = Pair {
+                episode: "episode",
+                candidate: "candidate",
+            };
+            let proposals = [Proposal {
+                pair,
+                at: evidence.through(),
+                inputs: &[pin.handle],
+            }];
+            for mode in [StrictReceived, StrictPublic] {
+                let exclusion = if expected.is_some() {
+                    Exclusion::NoMention
+                } else {
+                    Exclusion::UnavailableInputs
+                };
+                assert_eq!(
+                    evidence.lead(mode, pair, Sample::CoveredMatch, &proposals, &[]),
+                    Err(exclusion),
+                    "{state:?} page, expected usable response {expected:?}"
+                );
+            }
+            assert_eq!(saved.received_at, expected.map(|_| saved.cutoff));
+            assert_eq!(lookup.progress, saved.progress);
+            assert_eq!(
+                lookup.quarantined.len(),
+                usize::from(expected.is_none() && state == PageState::Last)
+            );
+            if expected.is_none() && state != PageState::Last {
+                assert!(
+                    matches!(lookup.incomplete_empty.as_slice(), [a] if a.handle == pin.handle)
+                );
+                assert_eq!(
+                    lookup.progress,
+                    if state == PageState::More {
+                        Progress::Pending
+                    } else {
+                        Progress::Partial
+                    }
+                );
+            }
             assert!(
                 evidence
                     .lookups()
@@ -1239,7 +1457,7 @@ fn prior_conflicts_participate_in_the_same_budget_before_and_after_publication()
                 .map(Vec::len),
             Some(4001)
         );
-        assert_eq!(stopped.last_success_at, Some(original.received_at));
+        assert_eq!(stopped.last_success_at, Some(original.cutoff));
         assert_eq!(
             sync.latest()?.ok_or("missing latest Fink snapshot")?.handle,
             stopped.handle

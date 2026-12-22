@@ -69,17 +69,17 @@ impl SqliteStore<Circulars> {
         Ok((journal, original))
     }
 
-    /// Read the verified pages without deriving a new assessment.
+    /// Keep the original plan for identifying missing pages in this prefix.
     pub(in crate::adapters::sqlite) fn lookup_run(
         &self,
         revision: &str,
         bound: Tai,
         pin: LookupPin<'_>,
-    ) -> Result<Run> {
+    ) -> Result<(Run, Plan)> {
         let (journal, _) = self.pinned_lookup(revision, bound, pin)?;
         let run = journal.restore(pin.handle, None)?;
         journal.verify_witnesses(&run, &journal.load(pin.handle)?)?;
-        Ok(run)
+        Ok((run, journal.plan))
     }
 
     // Keep the already resolved, direct claim scopes for the display index.

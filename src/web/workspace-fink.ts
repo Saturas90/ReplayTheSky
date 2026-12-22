@@ -82,7 +82,8 @@ type Result = {
   revision: string
   mode: Target['mode']
   startedAt: string
-  receivedAt: string
+  cutoff: string
+  receivedAt: string | null
   lastSuccessAt: string | null
   progress: keyof typeof progress
   retryAt: string | null
@@ -126,7 +127,13 @@ export function route(target: Target, handle: string) {
 }
 
 export function lookupKey(data: Result) {
-  return [data.revision, data.evaluation.scope.reportSha256, data.handle, data.receivedAt].join('/')
+  return [data.revision, data.evaluation.scope.reportSha256, data.handle, data.cutoff].join('/')
+}
+
+export function receiptLabel(data: Result) {
+  return data.receivedAt
+    ? 'Last usable response · ' + utc(data.receivedAt)
+    : 'No usable response · Started ' + utc(data.startedAt)
 }
 
 export async function readLookup(
@@ -189,9 +196,13 @@ export async function readLookup(
   return { data, rows, selection, signal }
 }
 
+function parameters(query: Query) {
+  if ('history' in query) return query.history
+  return coordinates(query.cone.centreDeg) + ' · ' + query.cone.radiusArcsec + '″'
+}
+
 function description(query: Query) {
-  if ('history' in query) return 'History · ' + query.history
-  return 'Cone · ' + coordinates(query.cone.centreDeg) + ' · ' + query.cone.radiusArcsec + '″'
+  return ('history' in query ? 'History · ' : 'Cone · ') + parameters(query)
 }
 
 function outcome({ outcome }: Attempt) {
@@ -475,25 +486,53 @@ function results(target: Target, saved: Saved) {
       assessmentLimited ? 'Assessment stopped' : progress[data.progress],
       limited || assessmentLimited ? 'caution' : '',
     ),
-    el('small', 'Received ' + utc(data.receivedAt)),
+    el('small', receiptLabel(data)),
   )
-  if (last && typeof last.outcome !== 'string') warning(outcome(last) + ' · Page ' + last.page)
+  const failed = data.attempts.filter((a) => typeof a.outcome !== 'string')
+  if (failed.length)
+    summary.append(
+      inspect(
+        'Failed attempts',
+        failed,
+        outcome,
+        (a) =>
+          el(
+            'p',
+            (a === last ? '' : 'Earlier attempt · ') +
+              outcome(a) +
+              ' · Page ' +
+              a.page +
+              ' · ' +
+              description(a.query) +
+              ' · ' +
+              utc(a.receivedAt),
+            'caution',
+          ),
+        failed.length - 1,
+      ),
+    )
+  const missing = evaluation.requests.filter((work) => work.nextPage !== null)
+  if (missing.length)
+    summary.append(
+      inspect(
+        'Missing pages',
+        missing,
+        (work) => description(work.query),
+        (work) => el('p', 'Missing page ' + work.nextPage + ' · ' + description(work.query), 'caution'),
+      ),
+    )
+  if (data.attempts.some((a) => a.outcome === 'truncated')) warning('Truncated response')
   if (data.retryAt && data.progress === 'deferred') warning('Retry from ' + utc(data.retryAt))
   if (assessmentLimited) warning('Assessment limit reached. Only the received evidence is available.')
   else {
     const empty = data.attempts.filter((a) => a.outcome === 'empty')
-    for (const kind of ['cone', 'history']) {
-      const count = empty.filter((a) => kind in a.query).length
-      if (count)
-        summary.append(
-          el(
-            'p',
-            (kind === 'cone' ? 'Empty cone' : 'Empty history') +
-              ' · ' +
-              count +
-              (count === 1 ? ' response' : ' responses'),
-          ),
-        )
+    if (empty.length) {
+      const label = ({ query, page }: Attempt) =>
+        ('history' in query ? 'Empty history page ' : 'Empty cone page ') +
+        page +
+        ' · ' +
+        parameters(query)
+      summary.append(inspect('Empty pages', empty, label, (a) => el('p', label(a))))
     }
     const candidates = new Set(evaluation.spatial.filter((s) => s.candidate).map((s) => s.candid))
     if (candidates.size)

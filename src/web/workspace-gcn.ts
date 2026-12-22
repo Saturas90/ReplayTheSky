@@ -216,7 +216,16 @@ function report(snapshot: Snapshot, signal: AbortSignal, resume: HTMLButtonEleme
     : run.discovery
       ? 'Recent archive'
       : 'Resumed requests'
-  summary.append(el('h2', progress[run.progress]), el('small', scope + ' · ' + utc(run.startedAt)))
+  summary.append(
+    el('h2', progress[run.progress]),
+    el('small', 'Current checkpoint · ' + scope + ' · Started ' + utc(run.startedAt)),
+  )
+  const incomplete =
+    pendingCount > 0 || (boundary && boundary !== 'complete') || run.progress !== 'complete'
+  if (incomplete)
+    summary.append(
+      el('small', 'Capture incomplete. Saved events include only published reports.', 'caution'),
+    )
   top.append(summary)
   if (run.revision) {
     const saved = link('Open saved events →', '#revision=' + run.revision)
@@ -247,7 +256,7 @@ function report(snapshot: Snapshot, signal: AbortSignal, resume: HTMLButtonEleme
     status.append(pending.length <= 3 ? list : fold(caption, list))
   }
   if (boundary) status.append(el('p', boundaries[boundary], boundary === 'complete' ? '' : 'caution'))
-  if (pendingCount || (boundary && boundary !== 'complete') || run.progress !== 'complete') {
+  if (incomplete) {
     status.append(
       el(
         'small',

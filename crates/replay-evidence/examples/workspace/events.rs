@@ -170,15 +170,13 @@ impl Workspace {
             } else {
                 let complete = store.complete_events(&revision, &filter)?;
                 if let Some(lookup) = &lookup {
-                    let cutoff = complete.assessed.view.cases.cutoff.max(lookup.received);
+                    let cutoff = complete.assessed.view.cases.cutoff.max(lookup.cutoff);
                     store.events_at(&revision, cutoff, pin, &filter)?
                 } else {
                     complete
                 }
             };
-            if view.assessed.lookup.as_ref().map(|run| run.received_at)
-                != lookup.map(|p| p.received)
-            {
+            if view.assessed.lookup.as_ref().map(|run| run.cutoff) != lookup.map(|p| p.cutoff) {
                 return Err(StoreError::UnknownRevision);
             }
             view

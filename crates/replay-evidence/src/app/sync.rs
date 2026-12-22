@@ -175,7 +175,10 @@ pub struct Snapshot {
     pub refresh: String,
     pub handle: String,
     pub started_at: UtcTime,
-    pub received_at: UtcTime,
+    /// Time of this sealed prefix, including starts and failed attempts.
+    pub cutoff: UtcTime,
+    /// Latest usable response in this refresh, including a completed empty page.
+    pub received_at: Option<UtcTime>,
     pub last_success_at: Option<UtcTime>,
     pub progress: Progress,
     /// Input pages remain available. Neither candidate nor attachment
@@ -233,6 +236,14 @@ pub(crate) struct Run {
     pub blocked_until: Option<UtcTime>,
     pub attempts: Vec<Attempt>,
     pub pages: Vec<Page>,
+}
+
+/// A partial page can date its returned rows. Only a completed page
+/// without rejected rows can establish an empty response.
+pub(crate) fn usable_response(page: &Page) -> bool {
+    !page.objects.is_empty()
+        || !page.detections.is_empty()
+        || (page.state == PageState::Last && page.quarantine.is_empty())
 }
 
 impl Run {

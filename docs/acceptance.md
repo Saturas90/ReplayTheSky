@@ -133,6 +133,8 @@ For ISSUE-0011 and ISSUE-0012, drive **Import** from an empty local store with a
 
 For [ISSUE-0028](issues/ISSUE-0028/kontext.md#verification), reopen a pinned revision at an inclusive cutoff with explicitly selected lookup handles. Check each release, public capture and local receipt against its exact edition or response. A local file alone proves no public capture. A partial response can support returned rows while coverage remains incomplete. Earlier cutoffs must exclude later receipts, even for identical text.
 
+For [ISSUE-0029](issues/ISSUE-0029/kontext.md#verification), interrupt before page one or two. Reopen offline. Check the missing page, last usable receipt and original pin after a retry.
+
 The local assessment implementation reads a pinned report revision and an optional selected saved lookup. Its bounded interpretation preserves alternatives, conflicting evidence and decision history when supported by those inputs. It does not infer physical identity or historical Fink availability. Withdrawal recognition requires explicit wording with a named object, report and version.
 
 For ISSUE-0017, the recorded targeted Rust run `cargo test --locked --offline --test assessment --test fink_sync` passed 36 tests. The offline workspace browser run `node scripts/rust-ui.mjs workspace-tests` passed at 1280 × 800 and 390 × 844 using temporary databases and scripted responses. Its controls include selecting an earlier saved detection, assessing a lookup, opening earlier decisions, following evidence and returning with Back. These results apply to the recorded changes and fixtures. See the [verification record](issues/ISSUE-0017/kontext.md#verification).

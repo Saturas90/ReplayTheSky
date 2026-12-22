@@ -226,7 +226,7 @@ impl Fink {
         Ok(snapshot)
     }
 
-    /// No implicit progress. A saved handle always ends at its own receipt.
+    /// No implicit progress. A saved handle has its own cutoff, including a start or failure.
     pub fn read(&self, handle: &str) -> Result<Snapshot> {
         self.snapshot(self.restore(handle, None)?)
     }
@@ -348,7 +348,13 @@ impl Fink {
             revision: head.revision,
             mode: self.mode,
             started_at: run.started_at,
-            received_at: run.cutoff(),
+            cutoff: run.cutoff(),
+            received_at: run
+                .pages
+                .iter()
+                .rev()
+                .find(|p| usable_response(p))
+                .map(|p| p.received_at),
             last_success_at,
             progress,
             assessment_limited: run.assessment_limited,

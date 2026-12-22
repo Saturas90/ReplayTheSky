@@ -17,7 +17,7 @@ pub struct SavedLookup {
     pub revision: String,
     pub report: String,
     pub handle: String,
-    pub received: UtcTime,
+    pub cutoff: UtcTime,
 }
 
 pub enum Action {
@@ -224,9 +224,9 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
         {
             return Err(MISSING);
         }
-        let received: UtcTime = at.parse().map_err(|_| MISSING)?;
-        if replay_evidence::core::time::Tai::from_utc(received).is_none()
-            || received.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true) != *at
+        let cutoff: UtcTime = at.parse().map_err(|_| MISSING)?;
+        if replay_evidence::core::time::Tai::from_utc(cutoff).is_none()
+            || cutoff.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true) != *at
         {
             return Err(MISSING);
         }
@@ -234,7 +234,7 @@ fn route(request: &Request<'_, '_>, session: &Session) -> Result<Action, &'stati
             revision: (*origin).into(),
             report: (*report).into(),
             handle: (*handle).into(),
-            received,
+            cutoff,
         };
         return events((revision != "latest").then(|| revision.into()), Some(pin));
     }
