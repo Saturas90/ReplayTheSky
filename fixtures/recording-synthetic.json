@@ -1,0 +1,54 @@
+{
+  "mode": "synthetic-strict-received",
+  "records": [
+    {
+      "scheduledAt": "2025-01-02T03:04:01Z",
+      "topic": "gcn.circulars",
+      "partition": 0,
+      "offset": 1,
+      "payload": "{\"circularId\":\"0007000000000000000000003\",\"version\":1,\"format\":\"text/plain\",\"subject\":\"Invented control\",\"body\":\"Synthetic report.\"}"
+    },
+    {
+      "scheduledAt": "2025-01-02T03:04:01Z",
+      "topic": "gcn.notices.einstein_probe.wxt.alert",
+      "partition": 0,
+      "offset": 41,
+      "brokerAt": "2025-01-02T03:03:59Z",
+      "processedAt": "2025-01-02T03:04:03Z",
+      "payload": "{\"$schema\":\"https://gcn.nasa.gov/schema/v4.1.0/gcn/notices/einstein_probe/wxt/alert.schema.json\",\"instrument\":\"WXT\",\"id\":[\"0007000000000000000000003\"],\"record_number\":1,\"trigger_time\":\"2025-01-02T03:00:00Z\",\"ra\":77.25,\"dec\":-23.5,\"ra_dec_error\":0.125}"
+    },
+    {
+      "scheduledAt": "2025-01-02T03:04:02Z",
+      "topic": "gcn.notices.einstein_probe.wxt.alert",
+      "partition": 0,
+      "event": "disconnect"
+    },
+    {
+      "scheduledAt": "2025-01-02T03:04:04Z",
+      "topic": "gcn.notices.einstein_probe.wxt.alert",
+      "partition": 0,
+      "event": "reconnect"
+    },
+    {
+      "scheduledAt": "2025-01-02T03:04:05Z",
+      "topic": "gcn.notices.einstein_probe.wxt.alert",
+      "partition": 0,
+      "offset": 44,
+      "payload": "{\"$schema\":\"https://gcn.nasa.gov/schema/v4.1.0/gcn/notices/einstein_probe/wxt/alert.schema.json\",\"instrument\":\"WXT\",\"id\":[\"0007000000000000000000003\"],\"record_number\":2,\"trigger_time\":\"2025-01-02T02:59:54Z\",\"ra\":77.26,\"dec\":-23.5,\"ra_dec_error\":0.075}"
+    },
+    {
+      "scheduledAt": "2025-01-02T03:04:06Z",
+      "topic": "gcn.notices.einstein_probe.wxt.alert",
+      "partition": 0,
+      "offset": 41,
+      "payload": "{\"$schema\":\"https://gcn.nasa.gov/schema/v4.1.0/gcn/notices/einstein_probe/wxt/alert.schema.json\",\"instrument\":\"WXT\",\"id\":[\"0007000000000000000000003\"],\"record_number\":1,\"trigger_time\":\"2025-01-02T03:00:00Z\",\"ra\":77.25,\"dec\":-23.5,\"ra_dec_error\":0.125}"
+    },
+    {
+      "scheduledAt": "2025-01-02T03:04:07Z",
+      "topic": "gcn.notices.einstein_probe.wxt.alert",
+      "partition": 0,
+      "offset": 45,
+      "payload": "{\"$schema\":\"https://gcn.nasa.gov/schema/v4.1.0/gcn/notices/einstein_probe/wxt/alert.schema.json\",\"instrument\":\"WXT\",\"id\":[\"0007000000000000000000003\"],\"record_number\":1,\"trigger_time\":\"2025-01-02T02:58:00Z\"}"
+    }
+  ]
+}

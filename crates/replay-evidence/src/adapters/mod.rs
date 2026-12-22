@@ -6,6 +6,7 @@ pub mod fink;
 mod frozen;
 mod https;
 mod json;
+pub mod recording;
 pub mod sqlite;
 
 use crate::core::*;

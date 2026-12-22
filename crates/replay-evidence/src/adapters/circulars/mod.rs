@@ -238,10 +238,22 @@ fn replay_with(
 }
 
 fn identity(doc: &crate::app::DocumentVersion) -> (&str, Option<&str>, Option<UtcTime>) {
-    let edited = if doc.token.is_none() {
-        doc.edited_at
-    } else {
-        None
-    };
-    (&doc.number, doc.token.as_deref(), edited)
+    crate::core::reports::edition_key(&doc.number, doc.token.as_deref(), doc.edited_at)
+}
+
+/// Recorded messages have no requested archive number. Keep wrapper gaps
+/// with this delivery, outside the same payload digest used by the store.
+pub(super) fn recorded(
+    bytes: &[u8],
+) -> std::result::Result<crate::app::recording::Edition, Rejection> {
+    let report = decode::document(bytes, LOCAL_FILE)?;
+    let payload = report.payload().map_err(|_| Rejection::InvalidEvidence)?;
+    Ok(crate::app::recording::Edition {
+        id: report.number,
+        version: report.version,
+        edited_on: report.edited,
+        payload_sha256: format!("{:x}", Sha256::digest(payload)),
+        source: json!({"createdOn": report.created, "editedOn": report.edited}),
+        gaps: report.gaps,
+    })
 }

@@ -2,6 +2,7 @@
 //! choice of extractor, rules and parameters. Operation IDs are stable across
 //! retries of one capture, but a fresh delivery always gets a new ID.
 pub mod gcn;
+pub(crate) mod recording;
 pub mod sync;
 
 use crate::core::{Delivery, Request, UtcTime};

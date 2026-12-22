@@ -95,7 +95,7 @@ This table is the only issue status authority. Numeric dependencies refer to `IS
 | ISSUE-0027 | Define and test the [offline availability and lead protocol](docs/issues/ISSUE-0027/protocol.md) using frozen examples and [evaluation limits](docs/acceptance.md#evaluation-after-b). Distinguish corrected versions and unknown arrival | DONE | P2.1 | S | 0023 | C |
 | ISSUE-0028 | Record [exact-version receipt evidence and clock provenance](docs/issues/ISSUE-0028/kontext.md). A missing version cannot inherit another version's time | DONE | P2.1 | M | 0027 | C |
 | ISSUE-0029 | Show [capture gaps and failures](docs/issues/ISSUE-0029/kontext.md) alongside availability. An interrupted recording remains visibly incomplete after restart | DONE | P2.1 | S | 0028 | C |
-| ISSUE-0030 | Automatically replay recorded Circulars and separate WXT Notices. Duplicates and reconnect gaps remain observable | BACKLOG | P2.1 | M | 0029 | C |
+| ISSUE-0030 | Automatically replay [recorded Circulars and separate WXT Notices](docs/issues/ISSUE-0030/kontext.md). Duplicates and reconnect gaps remain observable | DONE | P2.1 | M | 0029 | C |
 | ISSUE-0031 | Compare recorded reception with [archive polling](docs/data-sources.md#discovery-and-resumption). Report latency and gaps separately without claiming completeness | BACKLOG | P2.1 | S | 0030 | C |
 | ISSUE-0032 | With explicit consent enable automatic live Circular and WXT Notice capture with separate schema and version checks. Persist each message and offset before acknowledgement and recover after interruption | BACKLOG | P2.1 | M | 0031 | C |
 | ISSUE-0033 | Compare live and HTTP polling latency for the same Circular revision and determine whether live is earlier. Compare WXT with its own archive where available. Report gaps separately without backdating | BACKLOG | P2.1 | S | 0032 | C |
@@ -130,7 +130,7 @@ Take the highest priority ready task. Within conditional C, P2.1 precedes P2.2 a
 
 [Rust quick start](README.md#quick-start) and [tests](docs/ui-demo.md#tests).
 
-[Clocks](docs/issues/ISSUE-0019/kontext.md#stand), [Rust audit](docs/issues/ISSUE-0025/kontext.md#stand), [recovery](docs/issues/ISSUE-0020/kontext.md#stand) and [guide](docs/issues/ISSUE-0022/kontext.md#stand) passed. [B verification and limits](docs/issues/ISSUE-0023/verification.md) complete. [Rust maintenance](docs/issues/ISSUE-0026/kontext.md) and the [offline protocol](docs/issues/ISSUE-0027/kontext.md#stand) passed. [Exact receipt evidence](docs/issues/ISSUE-0028/kontext.md#acceptance) passed. [Capture gaps and failures](docs/issues/ISSUE-0029/kontext.md#acceptance) passed. Next, confirm inputs for ISSUE-0030. The repository has Circular fixtures but no identified WXT Notice recording.
+[Clocks](docs/issues/ISSUE-0019/kontext.md#stand), [Rust audit](docs/issues/ISSUE-0025/kontext.md#stand), [recovery](docs/issues/ISSUE-0020/kontext.md#stand) and [guide](docs/issues/ISSUE-0022/kontext.md#stand) passed. [B verification and limits](docs/issues/ISSUE-0023/verification.md) complete. [Rust maintenance](docs/issues/ISSUE-0026/kontext.md) and the [offline protocol](docs/issues/ISSUE-0027/kontext.md#stand) passed. [Exact receipt evidence](docs/issues/ISSUE-0028/kontext.md#acceptance) passed. [Capture gaps and failures](docs/issues/ISSUE-0029/kontext.md#acceptance) passed. [Recorded replay](docs/issues/ISSUE-0030/kontext.md#acceptance) passed. Next is ISSUE-0031, the offline polling comparison.
 
 Historical delivery evidence is preserved in [project history](docs/project-history.md).
 

@@ -4,6 +4,16 @@ use super::{UtcTime, time::Tai};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Within one namespace a supplied version takes precedence over the edit
+/// timestamp. Without either, retain unordered alternatives for the same ID.
+pub(crate) fn edition_key<'a>(
+    id: &'a str,
+    version: Option<&'a str>,
+    edited: Option<UtcTime>,
+) -> (&'a str, Option<&'a str>, Option<UtcTime>) {
+    (id, version, if version.is_none() { edited } else { None })
+}
+
 #[derive(Debug, PartialEq, Serialize, Clone)]
 pub struct Span {
     pub field: &'static str,

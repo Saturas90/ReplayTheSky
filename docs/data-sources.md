@@ -32,6 +32,8 @@ Use a versioned grammar for explicit event tokens, scoped instruments, labelled 
 
 Preserve disagreement. [44068](https://gcn.nasa.gov/circulars/44068) gives WXT trigger 12:30:18 UTC while 44075 gives 12:23:07 on March 21. Keep both statements and mark the discrepancy. Neither changes the publication sequence or prevents a location search. A statement that no counterpart was known yet does not rule out a later detection.
 
+Recorded Circulars and WXT Notices use the bounded [recording contract](issues/ISSUE-0030/kontext.md#user-guide). Local receipt and synthetic delivery use separate clocks. Neither establishes earlier historical availability.
+
 ### Discovery and resumption
 
 A uses attributed facts offline. B accepts selected decimal IDs and local files through the same decoders. For discovery, read a bounded window of [archive pages](https://gcn.nasa.gov/circulars), parse only validated same-site Circular links and fetch the corresponding JSON. Page links with `page`, `limit` and `view=index` were observed. Treat markup as an unstable adapter. Test against a frozen page, fail visibly on drift. Start at the newest page, overlap the previous successful window and recheck tracked IDs in a rotating batch for edits. Store page fingerprints, IDs seen, failed requests, revision gaps and last complete window. Repeat a moving boundary until stable within budget. A cap, missing previously seen anchor or changed page during resume leaves a partial window for the next run. Restart at the head after interruption. Never infer completeness from successive numbers. Fetch referenced missing versions explicitly where available. Keep gaps if the archive only returns the latest.

@@ -11,6 +11,8 @@ The local Rust and Chromium screenshot uses a self-drawn illustrative sky and fi
 
 ## Quick start
 
+For bounded offline GCN recordings, see the [recording replay guide](docs/issues/ISSUE-0030/kontext.md#user-guide).
+
 Use Node 26 with an npm release that supports `strict-allow-scripts` (tested with npm 11.17.0). The project [`.npmrc`](.npmrc) makes `npm ci` stop if a dependency’s install script has no recorded [decision](docs/acceptance.md#commands).
 
 From the project root, use a Rust 2024 toolchain with Cargo.

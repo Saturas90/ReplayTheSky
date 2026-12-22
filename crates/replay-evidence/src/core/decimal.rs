@@ -59,6 +59,24 @@ pub(crate) fn magnitude(token: &str, limit: u32) -> Ordering {
     })
 }
 
+/// Check 0 <= lower < upper for two validated decimal tokens. Equal decimal
+/// orders compare by significant digits, ignoring trailing zeros.
+pub(crate) fn increasing_nonnegative(lower: &str, upper: &str) -> bool {
+    let lo = Parts::parse(lower);
+    let hi = Parts::parse(upper);
+    let a = lo.significand().trim_end_matches('0');
+    let b = hi.significand().trim_end_matches('0');
+    if hi.negative || b.is_empty() {
+        return false;
+    }
+    a.is_empty()
+        || (!lo.negative
+            && lo
+                .order()
+                .zip(hi.order())
+                .is_some_and(|(x, y)| (x, a) < (y, b)))
+}
+
 /// Match normalized scope values without collapsing distinct decimal inputs.
 pub(crate) fn equivalent(a: &str, b: &str) -> bool {
     if a == b {
